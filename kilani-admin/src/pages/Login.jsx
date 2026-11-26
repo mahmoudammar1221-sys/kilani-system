@@ -1,11 +1,11 @@
 import React, { useState } from 'react'
-import { api, setToken, deviceId } from '../lib/api.js'
+import { api, setToken, deviceId, ping, serverUrl } from '../lib/api.js'
 import { useApp } from '../store.jsx'
 import { Btn, Field } from '../ui.jsx'
 
 export default function Login() {
   const { boot, say } = useApp()
-  const [id, setId] = useState(''), [pw, setPw] = useState(''), [first, setFirst] = useState(false), [busy, setBusy] = useState(false)
+  const [id, setId] = useState(''), [pw, setPw] = useState(''), [first, setFirst] = useState(false), [busy, setBusy] = useState(false), [diag, setDiag] = useState('')
   const go = async (e) => {
     e.preventDefault(); setBusy(true)
     try {
@@ -21,5 +21,7 @@ export default function Login() {
     <Field label={first ? 'كود التفعيل (6 أرقام)' : 'الكود أو اسم المستخدم'} value={id} onChange={(e) => setId(e.target.value)} required />
     <Field label={first ? 'اختار كلمة سر' : 'كلمة السر'} type="password" value={pw} onChange={(e) => setPw(e.target.value)} required minLength={first ? 6 : 1} />
     <Btn className="w-full" disabled={busy}>{busy ? '...' : first ? 'تفعيل ودخول' : 'دخول'}</Btn>
-    <button type="button" onClick={() => setFirst(!first)} className="w-full text-center text-sm text-brand mt-4">{first ? 'عندي حساب' : 'أول مرة؟ فعّل الكود'}</button></form></div>)
+    <button type="button" onClick={() => setFirst(!first)} className="w-full text-center text-sm text-brand mt-4">{first ? 'عندي حساب' : 'أول مرة؟ فعّل الكود'}</button><div className="mt-6 text-center"><button type="button" onClick={async () => setDiag(await ping())} className="text-xs text-mute underline">🔧 فحص الاتصال</button>
+          <div className="text-[11px] text-mute mt-1 break-all" dir="ltr">{serverUrl()}</div>{diag && <p className="text-sm mt-2">{diag}</p>}</div>
+      </form></div>)
 }
