@@ -1,4 +1,6 @@
+import os
 from sqlalchemy import create_engine
+from sqlalchemy.pool import NullPool
 from sqlalchemy.orm import sessionmaker
 from .config import settings
 
@@ -8,7 +10,9 @@ if _url.startswith("postgres://"):  # Neon/Heroku style
 elif _url.startswith("postgresql://"):
     _url = _url.replace("postgresql://", "postgresql+psycopg://", 1)
 
-engine = create_engine(_url, pool_pre_ping=True, future=True,
+# Vercel serverless: مفيش pool دائم (كل طلب اتصال جديد) — استخدم رابط Neon الـpooler
+_pool = {"poolclass": NullPool} if os.getenv("VERCEL") else {"pool_pre_ping": True}
+engine = create_engine(_url, future=True, **_pool,
                        **({"connect_args": {"check_same_thread": False}} if _url.startswith("sqlite") else {}))
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 

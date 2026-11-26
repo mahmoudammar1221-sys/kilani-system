@@ -18,6 +18,8 @@ class Settings:
     database_url: str = os.getenv("DATABASE_URL", "sqlite:///./kilani_dev.db")
     jwt_secret: str = os.getenv("JWT_SECRET", "")
     jwt_hours: int = int(os.getenv("JWT_HOURS", "12"))
+    # يسمح لأي نطاق kilani-*.vercel.app (التوثيق بـBearer مش كوكيز فآمن). غيّره من CORS_ORIGIN_REGEX
+    cors_origin_regex: str = os.getenv("CORS_ORIGIN_REGEX", r"^https://kilani-[a-z0-9-]+\.vercel\.app$")
     cors_origins: tuple = tuple(x.strip() for x in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if x.strip())
     dev_mode: bool = _bool(os.getenv("DEV_MODE"))
     org_admin_label: str = "إدارة مؤسسة الكيلاني"
