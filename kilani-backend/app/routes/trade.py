@@ -1,0 +1,334 @@
+from datetime import date
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select, func
+from sqlalchemy.orm import Session
+from ..config import settings
+from ..db import get_db
+from ..models import (Approval, Category, Collection, Customer, Distribution, DistributionLine, Invoice, InvoiceLine, Product,
+                      ProductList, ProductListItem, Purchase, PurchaseLine, Supplier, User)
+from ..schemas import (CollectionIn, CustomerIn, CustomerOut, DistributionIn, InvoiceIn, InvoiceOut, ListIn, PriceIn, ProductIn,
+                       ProductOut, PurchaseIn, PurchaseOut, SupplierIn, SupplierPayIn, SyncBatch)
+from ..security import current_user, require
+from ..services import accounting_rules as acc, audit, invoices as inv_svc, ledger, stock
+from ..util import ean13, today_cairo
+
+router = APIRouter()
+
+
+# ---------- الأصناف ----------
+@router.get("/categories", tags=["catalog"])
+def categories(db: Session = Depends(get_db), u: User = Depends(current_user)):
+    return [{"id": c.id, "name": c.name} for c in db.scalars(select(Category).order_by(Category.sort, Category.id))]
+
+
+@router.post("/categories", tags=["catalog"])
+def add_category(name: str, db: Session = Depends(get_db), u: User = Depends(require())):
+    if db.scalar(select(Category.id).where(Category.name == name)):
+        raise HTTPException(409, "القسم موجود")
+    c = Category(name=name)
+    db.add(c)
+    db.flush()
+    return {"id": c.id, "name": c.name}
+
+
+@router.get("/products", response_model=list[ProductOut], tags=["catalog"])
+def products(db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """الرصيد المتاح في العربية بيجي من /stock/me (للمندوب) ولو الإدارة عدّلت صنف المندوب بيشوفه فوراً."""
+    rows = db.scalars(select(Product).where(Product.active.is_(True)).order_by(Product.category_id, Product.id)).all()
+    out = [ProductOut.model_validate(p) for p in rows]
+    if u.role == "rep":  # المندوب مايشوفش سعر التكلفة
+        for o in out:
+            o.cost_c = None
+    return out
+
+
+@router.post("/products", response_model=ProductOut, tags=["catalog"])
+def add_product(d: ProductIn, db: Session = Depends(get_db), u: User = Depends(require())):
+    cost = d.cost_c if d.cost_c is not None else round(d.price_c * 0.88)
+    nxt = (db.scalar(select(func.coalesce(func.max(Product.id), 0))) or 0) + 1
+    p = Product(name=d.name, category_id=d.category_id, unit_type=d.unit_type, pieces=d.pieces, weight_g=d.weight_g,
+                price_c=d.price_c, cost_c=cost, barcode=ean13(nxt), perishable=d.perishable, min_stock=d.min_stock,
+                voice_keys=d.voice_keys or [d.name])
+    db.add(p)
+    try:
+        db.flush()
+    except Exception:
+        raise HTTPException(422, "بيانات الصنف غير صالحة (كيس لازم عدد قطع، طبق لازم وزن)")
+    audit.log(db, u, "product.create", "product", p.id, barcode=p.barcode)
+    return p
+
+
+@router.patch("/products/{pid}/price", response_model=ProductOut, tags=["catalog"])
+def quick_price(pid: int, d: PriceIn, db: Session = Depends(get_db), u: User = Depends(require("buy"))):
+    """تعديل سريع للسعر بجانب كل صنف في شاشة الأصناف."""
+    p = db.get(Product, pid)
+    if not p:
+        raise HTTPException(404, "غير موجود")
+    old, p.price_c = p.price_c, d.price_c
+    audit.log(db, u, "product.price", "product", pid, old=old, new=d.price_c)
+    return p
+
+
+@router.delete("/products/{pid}", tags=["catalog"])
+def deactivate_product(pid: int, db: Session = Depends(get_db), u: User = Depends(require())):
+    p = db.get(Product, pid)
+    if not p:
+        raise HTTPException(404, "غير موجود")
+    p.active = False
+    audit.log(db, u, "product.deactivate", "product", pid)
+    return {"ok": True}
+
+
+@router.get("/lists", tags=["catalog"])
+def lists(db: Session = Depends(get_db), u: User = Depends(current_user)):
+    out = []
+    for l in db.scalars(select(ProductList)).all():
+        ids = db.scalars(select(ProductListItem.product_id).where(ProductListItem.list_id == l.id)).all()
+        out.append({"id": l.id, "name": l.name, "product_ids": ids})
+    return out
+
+
+@router.post("/lists", tags=["catalog"])
+def add_list(d: ListIn, db: Session = Depends(get_db), u: User = Depends(require())):
+    l = ProductList(name=d.name)
+    db.add(l)
+    db.flush()
+    for pid in set(d.product_ids):
+        db.add(ProductListItem(list_id=l.id, product_id=pid))
+    return {"id": l.id}
+
+
+# ---------- العملاء ----------
+@router.get("/customers", response_model=list[CustomerOut], tags=["customers"])
+def customers(db: Session = Depends(get_db), u: User = Depends(current_user)):
+    q = select(Customer).where(Customer.status != "rejected").order_by(Customer.id)
+    if u.role == "rep":
+        q = q.where(Customer.rep_id == u.id)
+    return db.scalars(q).all()
+
+
+@router.post("/customers", response_model=CustomerOut, tags=["customers"])
+def add_customer(d: CustomerIn, db: Session = Depends(get_db), u: User = Depends(require("rep", "sales"))):
+    """المندوب بيضيف عميل باسم المحل واللوكيشن، وبيروح لاعتماد الإدارة."""
+    n = db.scalar(select(func.count(Customer.id))) or 0
+    c = Customer(name=d.name, icon=d.icon, color=n % 10, rep_id=u.id if u.role == "rep" else None, lat=d.lat, lng=d.lng,
+                 status="pending" if u.role == "rep" else "active")
+    db.add(c)
+    db.flush()
+    if u.role == "rep":
+        db.add(Approval(division="sales", kind="عميل جديد", ref_type="customer", ref_id=c.id,
+                        text=f"«{c.name}» — مندوب {u.name} ({d.lat:.5f}, {d.lng:.5f})", requested_by=u.id))
+    audit.log(db, u, "customer.create", "customer", c.id)
+    return c
+
+
+@router.post("/collections", tags=["customers"])
+def collect(d: CollectionIn, db: Session = Depends(get_db), u: User = Depends(require("rep", "sales", "acc"))):
+    """تحصيل دين من عميل بدون فاتورة جديدة."""
+    c = db.scalar(select(Customer).where(Customer.id == d.customer_id).with_for_update())
+    if not c or (u.role == "rep" and c.rep_id != u.id):
+        raise HTTPException(404, "العميل غير موجود")
+    if d.amount_c > c.debt_c:
+        raise HTTPException(422, "المبلغ أكبر من دين العميل")
+    c.debt_c -= d.amount_c
+    col = Collection(customer_id=c.id, rep_id=u.id if u.role == "rep" else None, amount_c=d.amount_c, day=today_cairo())
+    db.add(col)
+    db.flush()
+    ledger.post(db, acc.collection_entry(d.amount_c) if u.role == "rep" else [(acc.CASH, d.amount_c, 0), (acc.AR, 0, d.amount_c)],
+                day=today_cairo(), memo=f"تحصيل من {c.name}", source_type="collection", source_id=col.id, user=u)
+    audit.log(db, u, "collection", "customer", c.id, amount=d.amount_c)
+    return {"debt_c": c.debt_c}
+
+
+# ---------- الفواتير ----------
+@router.post("/invoices", response_model=InvoiceOut, tags=["invoices"])
+def create_invoice(d: InvoiceIn, db: Session = Depends(get_db), u: User = Depends(require("rep", "sales"))):
+    inv, _ = inv_svc.create_or_edit(db, u, d)
+    return inv
+
+
+@router.put("/invoices/{iid}", response_model=InvoiceOut, tags=["invoices"])
+def edit_invoice(iid: int, d: InvoiceIn, db: Session = Depends(get_db), u: User = Depends(require("rep", "sales"))):
+    inv, _ = inv_svc.create_or_edit(db, u, d, invoice_id=iid)
+    return inv
+
+
+@router.get("/invoices", response_model=list[InvoiceOut], tags=["invoices"])
+def list_invoices(day: date | None = None, rep_id: int | None = None, customer_id: int | None = None, kind: str | None = None, limit: int = Query(200, le=1000),
+                  db: Session = Depends(get_db), u: User = Depends(require("sales", "acc", "rep"))):
+    q = select(Invoice).order_by(Invoice.id.desc()).limit(limit)
+    if u.role == "rep":
+        q = q.where(Invoice.rep_id == u.id)
+    elif rep_id:
+        q = q.where(Invoice.rep_id == rep_id)
+    if day:
+        q = q.where(Invoice.day == day)
+    if customer_id:
+        q = q.where(Invoice.customer_id == customer_id)
+    if kind in ("sales", "special"):
+        q = q.where(Invoice.kind == kind)
+    return db.scalars(q).all()
+
+
+@router.get("/invoices/{iid}", tags=["invoices"])
+def get_invoice(iid: int, db: Session = Depends(get_db), u: User = Depends(require("sales", "acc", "rep"))):
+    i = db.get(Invoice, iid)
+    if not i or (u.role == "rep" and i.rep_id != u.id):
+        raise HTTPException(404, "غير موجودة")
+    lines = db.execute(select(InvoiceLine, Product.name).join(Product, Product.id == InvoiceLine.product_id).where(InvoiceLine.invoice_id == iid)).all()
+    c = db.get(Customer, i.customer_id)
+    return {"invoice": InvoiceOut.model_validate(i), "customer": c.name,
+            "lines": [{"product_id": l.product_id, "name": n, "kind": l.kind, "qty": l.qty, "price_c": l.price_c} for l, n in lines],
+            "totals": {"new_invoice_c": i.due_c, "previous_debt_c": i.previous_debt_c, "total_due_c": i.due_c + i.previous_debt_c,
+                       "paid_c": i.paid_c, "carry_over_c": i.carry_over_c}}
+
+
+@router.post("/sync/invoices", tags=["invoices"])
+def sync_invoices(b: SyncBatch, db: Session = Depends(get_db), u: User = Depends(require("rep"))):
+    """مزامنة الأوفلاين: كل فاتورة في savepoint لوحدها، والمكررة (client_uuid) بتتعدّى من غير تكرار."""
+    out = []
+    for item in b.items:
+        sp = db.begin_nested()
+        try:
+            inv, dup = inv_svc.create_or_edit(db, u, item)
+            sp.commit()
+            out.append({"client_uuid": item.client_uuid, "status": "duplicate" if dup else "ok", "id": inv.id, "no": inv.no})
+        except HTTPException as e:
+            sp.rollback()
+            out.append({"client_uuid": item.client_uuid, "status": "error", "code": e.status_code, "detail": e.detail})
+    return out
+
+
+# ---------- المخزن والاستلامات والتوزيع ----------
+@router.get("/stock/me", tags=["stock"])
+def my_stock(db: Session = Depends(get_db), u: User = Depends(require("rep"))):
+    """الرصيد المتاح في سيارة المندوب بجانب كل صنف (والبيع ممنوع فوقه)."""
+    return {str(k): v for k, v in stock.balances(db, stock.loc_rep(u.id)).items()}
+
+
+@router.get("/stock/main", tags=["stock"])
+def main_stock(db: Session = Depends(get_db), u: User = Depends(require("buy", "sales", "acc"))):
+    bal = stock.balances(db, stock.MAIN)
+    prods = db.scalars(select(Product).where(Product.active.is_(True))).all()
+    return {"items": [{"product_id": p.id, "name": p.name, "qty": bal.get(p.id, 0), "min": p.min_stock} for p in prods],
+            "shortages": stock.low_stock(db)}
+
+
+@router.post("/distributions", tags=["stock"])
+def distribute(d: DistributionIn, db: Session = Depends(get_db), u: User = Depends(require("buy"))):
+    """توزيع المناديب: بيتخصم من المخزن الرئيسي ويظهر في «الاستلامات» عند المندوب."""
+    rep = db.get(User, d.rep_id)
+    if not rep or rep.role != "rep":
+        raise HTTPException(422, "مندوب غير صحيح")
+    need = {}
+    for l in d.lines:
+        need[l.product_id] = need.get(l.product_id, 0) + l.qty
+    prods = {p.id: p for p in db.scalars(select(Product).where(Product.id.in_(need)))}
+    if len(prods) != len(need):
+        raise HTTPException(422, "صنف غير موجود")
+    stock.lock_rep(db, d.rep_id)
+    stock.require_available(db, stock.MAIN, need, {i: p.name for i, p in prods.items()})
+    day = today_cairo()
+    dist = Distribution(rep_id=d.rep_id, day=day, created_by=u.id)
+    db.add(dist)
+    db.flush()
+    cost = 0
+    for pid, q in need.items():
+        db.add(DistributionLine(distribution_id=dist.id, product_id=pid, qty=q))
+        stock.move(db, pid, stock.MAIN, -q, "distribution", day, "distribution", dist.id)
+        stock.move(db, pid, stock.loc_rep(d.rep_id), q, "distribution", day, "distribution", dist.id)
+        cost += q * prods[pid].cost_c
+    ledger.post(db, acc.distribution_entry(cost), day=day, memo=f"توزيع على {rep.name}", source_type="distribution", source_id=dist.id, user=u)
+    audit.log(db, u, "distribution.create", "distribution", dist.id, rep=rep.id, cost=cost)
+    return {"id": dist.id, "cost_c": cost}
+
+
+@router.get("/receipts", tags=["stock"])
+def receipts(rep_id: int | None = None, day: date | None = None, db: Session = Depends(get_db), u: User = Depends(require("rep", "buy", "sales", "acc"))):
+    """الاستلامات بالتاريخ: اضغط يوم تشوف المنتجات اللي اتسلّمت."""
+    rid = u.id if u.role == "rep" else rep_id
+    q = select(Distribution.day, DistributionLine.product_id, func.sum(DistributionLine.qty)).join(DistributionLine, DistributionLine.distribution_id == Distribution.id)
+    if rid:
+        q = q.where(Distribution.rep_id == rid)
+    if day:
+        q = q.where(Distribution.day == day)
+    rows = db.execute(q.group_by(Distribution.day, DistributionLine.product_id).order_by(Distribution.day.desc())).all()
+    out = {}
+    for d_, pid, qty in rows:
+        out.setdefault(str(d_), {})[str(pid)] = int(qty)
+    return out
+
+
+# ---------- المشتريات والموردين ----------
+@router.post("/suppliers", tags=["purchasing"])
+def add_supplier(d: SupplierIn, db: Session = Depends(get_db), u: User = Depends(require("buy"))):
+    s = Supplier(name=d.name)
+    db.add(s)
+    db.flush()
+    return {"id": s.id, "name": s.name}
+
+
+@router.get("/suppliers", tags=["purchasing"])
+def suppliers(db: Session = Depends(get_db), u: User = Depends(require("buy", "acc"))):
+    return [{"id": s.id, "name": s.name, "balance_c": s.balance_c} for s in db.scalars(select(Supplier).order_by(Supplier.id))]
+
+
+@router.post("/purchases", response_model=PurchaseOut, tags=["purchasing"])
+def create_purchase(d: PurchaseIn, db: Session = Depends(get_db), u: User = Depends(require("buy"))):
+    """فاتورة مشتريات (عادية أو خاصة): المدفوع / المتبقي للمورد، والمخزن الرئيسي بيزيد."""
+    if d.client_uuid:
+        dup = db.scalar(select(Purchase).where(Purchase.client_uuid == d.client_uuid))
+        if dup:
+            return dup
+    sup = db.scalar(select(Supplier).where(Supplier.id == d.supplier_id).with_for_update())
+    if not sup:
+        raise HTTPException(404, "المورد غير موجود")
+    total = sum(l.qty * l.cost_c for l in d.lines)
+    if d.paid_c > total:
+        raise HTTPException(422, "المدفوع أكبر من إجمالي الفاتورة")
+    prods = {p.id for p in db.scalars(select(Product).where(Product.id.in_({l.product_id for l in d.lines})))}
+    if len(prods) != len({l.product_id for l in d.lines}):
+        raise HTTPException(422, "صنف غير موجود")
+    day = today_cairo()
+    no = f"B-{(db.scalar(select(func.coalesce(func.max(Purchase.id), 0))) or 0) + 1000}"
+    p = Purchase(client_uuid=d.client_uuid, no=no, kind=d.kind, supplier_id=sup.id, created_by=u.id, day=day,
+                 total_c=total, paid_c=d.paid_c, remaining_c=total - d.paid_c)
+    db.add(p)
+    db.flush()
+    for l in d.lines:
+        db.add(PurchaseLine(purchase_id=p.id, product_id=l.product_id, qty=l.qty, cost_c=l.cost_c))
+        stock.move(db, l.product_id, stock.MAIN, l.qty, "purchase", day, "purchase", p.id)
+    sup.balance_c += total - d.paid_c
+    je = ledger.post(db, acc.purchase_entry(total, d.paid_c), day=day, memo=f"مشتريات {no} — {sup.name}", source_type="purchase", source_id=p.id, user=u)
+    p.journal_entry_id = je.id
+    if d.kind == "special" and total > settings.special_purchase_limit_c:
+        db.add(Approval(division="buy", kind="فاتورة مشتريات خاصة", ref_type="purchase", ref_id=p.id,
+                        text=f"مشتريات خاصة {no} من «{sup.name}» بقيمة {total/100:,.2f} ج فوق الحد", requested_by=u.id))
+    audit.log(db, u, "purchase.create", "purchase", p.id, total=total, paid=d.paid_c)
+    return p
+
+
+@router.get("/purchases", tags=["purchasing"])
+def list_purchases(day: date | None = None, kind: str | None = None, limit: int = Query(200, le=1000), db: Session = Depends(get_db), u: User = Depends(require("buy", "acc"))):
+    q = select(Purchase, Supplier.name).join(Supplier, Supplier.id == Purchase.supplier_id).order_by(Purchase.id.desc()).limit(limit)
+    if day:
+        q = q.where(Purchase.day == day)
+    if kind in ("regular", "special"):
+        q = q.where(Purchase.kind == kind)
+    return [{"id": p.id, "no": p.no, "kind": p.kind, "supplier": s, "day": str(p.day), "total_c": p.total_c, "paid_c": p.paid_c, "remaining_c": p.remaining_c} for p, s in db.execute(q)]
+
+
+@router.get("/reps", tags=["admin"])
+def reps_list(db: Session = Depends(get_db), u: User = Depends(require("sales", "buy", "acc"))):
+    return [{"id": r.id, "name": r.name} for r in db.scalars(select(User).where(User.role == "rep", User.active.is_(True)))]
+
+
+@router.post("/suppliers/{sid}/pay", tags=["purchasing"])
+def pay_supplier(sid: int, d: SupplierPayIn, db: Session = Depends(get_db), u: User = Depends(require("buy", "acc"))):
+    s = db.scalar(select(Supplier).where(Supplier.id == sid).with_for_update())
+    if not s or d.amount_c > s.balance_c:
+        raise HTTPException(422, "المبلغ أكبر من المتبقي للمورد")
+    s.balance_c -= d.amount_c
+    ledger.post(db, acc.supplier_payment_entry(d.amount_c), day=today_cairo(), memo=f"سداد مورد {s.name}", source_type="supplier", source_id=sid, user=u)
+    audit.log(db, u, "supplier.pay", "supplier", sid, amount=d.amount_c)
+    return {"balance_c": s.balance_c}

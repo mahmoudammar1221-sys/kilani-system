@@ -1,0 +1,140 @@
+import secrets
+from datetime import datetime, timezone
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from ..config import settings
+from ..db import get_db
+from ..models import ActivationCode, AuditLog, RepDayClose, User
+from ..schemas import ChangePasswordIn, ActivateIn, CodeIn, CodeOut, LoginIn, TokenOut, UserIn, UserOut
+from ..security import ROLE_LABELS, current_user, hash_password, make_token, require, verify_password
+from ..services import audit
+from ..util import today_cairo
+
+router = APIRouter()
+
+
+def _token(u: User) -> TokenOut:
+    return TokenOut(access_token=make_token(u), role=u.role, role_label=ROLE_LABELS[u.role], user_id=u.id, name=u.name)
+
+
+@router.post("/auth/activate", response_model=TokenOut, tags=["auth"])
+def activate(d: ActivateIn, db: Session = Depends(get_db)):
+    """أول تفعيل: الكود بيطلعه الإدارة، وبيتربط بالجهاز، والمستخدم بيحط كلمة سره."""
+    c = db.scalar(select(ActivationCode).where(ActivationCode.code == d.code).with_for_update())
+    if not c or c.status != "active":
+        raise HTTPException(403, "الكود غلط أو موقوف من الإدارة")
+    if c.device_id and c.device_id != d.device_id:
+        raise HTTPException(403, "الكود ده متفعّل على جهاز تاني")
+    u = db.get(User, c.user_id) if c.user_id else None
+    if not u or not u.active:
+        raise HTTPException(403, "الكود مش مربوط بمستخدم")
+    c.device_id, c.activated_at = d.device_id, c.activated_at or datetime.now(timezone.utc)
+    u.pass_hash = hash_password(d.password)
+    audit.log(db, u, "device.activate", "code", c.id, app=c.app)
+    return _token(u)
+
+
+@router.post("/auth/login", response_model=TokenOut, tags=["auth"])
+def login(d: LoginIn, db: Session = Depends(get_db)):
+    u = None
+    if d.username:
+        u = db.scalar(select(User).where(User.username == d.username))
+    elif d.code:
+        c = db.scalar(select(ActivationCode).where(ActivationCode.code == d.code))
+        if c and c.status == "active" and (not c.device_id or c.device_id == d.device_id):
+            u = db.get(User, c.user_id) if c.user_id else None
+    if not u or not u.active or not verify_password(d.password, u.pass_hash):
+        raise HTTPException(401, "بيانات الدخول غلط")
+    return _token(u)
+
+
+@router.get("/auth/me", response_model=UserOut, tags=["auth"])
+def me(u: User = Depends(current_user)):
+    return u
+
+
+@router.post("/auth/change-password", tags=["auth"])
+def change_password(d: ChangePasswordIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    if not verify_password(d.old_password, u.pass_hash):
+        raise HTTPException(403, "كلمة السر الحالية غلط")
+    u.pass_hash = hash_password(d.new_password)
+    audit.log(db, u, "password.change", "user", u.id)
+    return {"ok": True}
+
+
+@router.post("/admin/users", response_model=UserOut, tags=["admin"])
+def create_user(d: UserIn, db: Session = Depends(get_db), me: User = Depends(require())):
+    if d.username and db.scalar(select(User).where(User.username == d.username)):
+        raise HTTPException(409, "اسم المستخدم مستخدم قبل كده")
+    u = User(username=d.username, name=d.name, role=d.role, price_limit_pct=d.price_limit_pct, gift_limit_c=d.gift_limit_c,
+             pass_hash=hash_password(d.password) if d.password else None)
+    db.add(u)
+    db.flush()
+    audit.log(db, me, "user.create", "user", u.id, role=u.role)
+    return u
+
+
+@router.get("/admin/users", response_model=list[UserOut], tags=["admin"])
+def list_users(db: Session = Depends(get_db), me: User = Depends(require("sales", "buy", "acc"))):
+    return db.scalars(select(User).order_by(User.id)).all()
+
+
+@router.patch("/admin/users/{uid}/limits", response_model=UserOut, tags=["admin"])
+def set_limits(uid: int, price_limit_pct: int, gift_limit_c: int, db: Session = Depends(get_db), me: User = Depends(require())):
+    u = db.get(User, uid)
+    if not u:
+        raise HTTPException(404, "غير موجود")
+    u.price_limit_pct, u.gift_limit_c = price_limit_pct, gift_limit_c
+    audit.log(db, me, "user.limits", "user", uid, price=price_limit_pct, gift=gift_limit_c)
+    return u
+
+
+@router.post("/admin/codes", response_model=CodeOut, tags=["admin"])
+def create_code(d: CodeIn, db: Session = Depends(get_db), me: User = Depends(require())):
+    """أكتر من كود لكل تطبيق، والإدارة بتشوف كل الأكواد."""
+    for _ in range(10):
+        code = f"{secrets.randbelow(900000) + 100000}"
+        if not db.scalar(select(ActivationCode.id).where(ActivationCode.code == code)):
+            break
+    c = ActivationCode(app=d.app, code=code, holder_name=d.holder_name, user_id=d.user_id)
+    db.add(c)
+    db.flush()
+    audit.log(db, me, "code.create", "code", c.id, app=d.app)
+    return c
+
+
+@router.get("/admin/codes", response_model=list[CodeOut], tags=["admin"])
+def list_codes(db: Session = Depends(get_db), me: User = Depends(require())):
+    return db.scalars(select(ActivationCode).order_by(ActivationCode.id)).all()
+
+
+@router.patch("/admin/codes/{cid}", response_model=CodeOut, tags=["admin"])
+def code_status(cid: int, status: str, db: Session = Depends(get_db), me: User = Depends(require())):
+    c = db.get(ActivationCode, cid)
+    if not c or status not in ("active", "stopped"):
+        raise HTTPException(422, "طلب غير صالح")
+    c.status = status
+    audit.log(db, me, "code." + status, "code", cid)
+    return c
+
+
+@router.get("/admin/audit", tags=["admin"])
+def audit_list(limit: int = 100, db: Session = Depends(get_db), me: User = Depends(require("acc"))):
+    rows = db.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(min(limit, 500))).all()
+    return [{"id": r.id, "ts": r.ts, "user_id": r.user_id, "action": r.action, "ref_type": r.ref_type, "ref_id": r.ref_id, "detail": r.detail} for r in rows]
+
+
+@router.post("/dev/reopen-day/{rep_id}", tags=["dev"])
+def dev_reopen(rep_id: int, db: Session = Depends(get_db), me: User = Depends(require())):
+    """وضع المطوّر فقط: مش موجود في حسابات المناديب، ومقفول تماماً في الإنتاج (DEV_MODE=false)."""
+    if not settings.dev_mode:
+        raise HTTPException(404, "غير موجود")
+    c = db.scalar(select(RepDayClose).where(RepDayClose.rep_id == rep_id, RepDayClose.day == today_cairo()))
+    if c:
+        from ..models import Invoice
+        for i in db.scalars(select(Invoice).where(Invoice.rep_id == rep_id, Invoice.day == c.day)).all():
+            i.locked = False
+        db.delete(c)
+    audit.log(db, me, "dev.reopen", "rep", rep_id)
+    return {"ok": True}

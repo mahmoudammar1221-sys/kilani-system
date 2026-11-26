@@ -1,0 +1,78 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { api, hasToken, setToken, ApiError } from './lib/api.js'
+import { queued, flush } from './lib/queue.js'
+import { getFix } from './lib/geo.js'
+import { norm } from './lib/voice.js'
+
+const Ctx = createContext(null)
+export const useApp = () => useContext(Ctx)
+const cache = (k, v) => { try { v === undefined ? JSON.parse(localStorage.getItem(k) || 'null') : localStorage.setItem(k, JSON.stringify(v)) } catch {} }
+const fromCache = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null') } catch { return null } }
+const UNIT_WORDS = ['طبق', 'كيس', 'كيلو', 'لتر']
+
+// كلمات الصوت لكل صنف: الاسم كامل + الاسم من غير كلمة الوحدة + أول كلمة لو مش مكررة
+function withKeys(list) {
+  const first = {}
+  list.forEach((p) => { const f = norm(p.name).split(' ')[0]; first[f] = (first[f] || 0) + 1 })
+  return list.map((p) => {
+    const n = norm(p.name), w = n.split(' '), ks = new Set([n])
+    const noUnit = w.filter((x) => !UNIT_WORDS.includes(x)).join(' ')
+    if (noUnit && noUnit !== n && list.filter((o) => norm(o.name).split(' ').filter((x) => !UNIT_WORDS.includes(x)).join(' ') === noUnit).length === 1) ks.add(noUnit)
+    if (first[w[0]] === 1) ks.add(w[0])
+    return { ...p, keys: [...ks] }
+  })
+}
+
+export function StoreProvider({ children }) {
+  const [me, setMe] = useState(fromCache('kl_me'))
+  const [products, setProducts] = useState(withKeys(fromCache('kl_products') || []))
+  const [lists, setLists] = useState(fromCache('kl_lists') || [])
+  const [customers, setCustomers] = useState(fromCache('kl_customers') || [])
+  const [stock, setStock] = useState(fromCache('kl_stock') || {})
+  const [pending, setPending] = useState(queued().length)
+  const [online, setOnline] = useState(navigator.onLine)
+  const [toast, setToast] = useState(null)
+  const tt = useRef()
+  const say = useCallback((msg, kind = 'ok') => { setToast({ msg, kind }); clearTimeout(tt.current); tt.current = setTimeout(() => setToast(null), 3200) }, [])
+
+  const load = useCallback(async () => {
+    if (!hasToken()) return
+    try {
+      const [m, p, l, c, s] = await Promise.all([api('/auth/me'), api('/products'), api('/lists'), api('/customers'), api('/stock/me')])
+      setMe(m); setProducts(withKeys(p)); setLists(l); setCustomers(c); setStock(s)
+      cache('kl_me', m); cache('kl_products', p); cache('kl_lists', l); cache('kl_customers', c); cache('kl_stock', s)
+      setOnline(true)
+    } catch (e) { if (e instanceof ApiError && e.status === 0) setOnline(false) }
+  }, [])
+
+  const sync = useCallback(async () => {
+    if (!queued().length) return
+    const r = await flush().catch(() => null)
+    if (!r) return
+    setPending(queued().length)
+    if (r.ok?.length) { say(`اتزامنت ${r.ok.length} فاتورة`); load() }
+    r.failed?.forEach((f) => say(`فاتورة مرفوضة: ${f.detail}`, 'bad'))
+  }, [load, say])
+
+  useEffect(() => { load().then(sync) }, [load, sync])
+  useEffect(() => {
+    const on = () => { setOnline(true); sync(); load() }, off = () => setOnline(false), q = () => setPending(queued().length)
+    window.addEventListener('online', on); window.addEventListener('offline', off); window.addEventListener('kl-queue', q)
+    const lo = () => { setMe(null) }; window.addEventListener('kl-logout', lo)
+    const iv = setInterval(sync, 45000)
+    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); window.removeEventListener('kl-queue', q); window.removeEventListener('kl-logout', lo); clearInterval(iv) }
+  }, [sync, load])
+
+  // التتبع: بينبض كل دقيقة طول ما التطبيق مفتوح والتتبع شغّال (السيرفر بيتجاهل لو مقفول)
+  useEffect(() => {
+    if (!me?.tracking_on) return
+    const ping = async () => { const f = await getFix(); if (f) api('/tracking/ping', { method: 'POST', body: { lat: f.lat, lng: f.lng, acc_m: f.acc_m } }).catch(() => {}) }
+    ping(); const iv = setInterval(ping, 60000); return () => clearInterval(iv)
+  }, [me?.tracking_on])
+
+  const logout = useCallback(() => { setToken(null); setMe(null); ['kl_me', 'kl_products', 'kl_lists', 'kl_customers', 'kl_stock'].forEach((k) => { try { localStorage.removeItem(k) } catch {} }) }, [])
+  const onLogin = useCallback(async () => { await load() }, [load])
+  const v = useMemo(() => ({ me, setMe, products, lists, customers, setCustomers, stock, pending, online, toast, say, load, sync, logout, onLogin, setPending }),
+    [me, products, lists, customers, stock, pending, online, toast, say, load, sync, logout, onLogin])
+  return <Ctx.Provider value={v}>{children}</Ctx.Provider>
+}
