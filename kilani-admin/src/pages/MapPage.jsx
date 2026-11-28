@@ -11,8 +11,9 @@ const STATE = {
   live: ['#34c38f', 'متصل', 'ok'],
   off_manual: ['#9aa0b0', 'قفل التتبع بنفسه', 'mute'],
   lost: ['#ef5b5b', 'انقطاع الاتصال', 'bad'],
+  not_activated: ['#f59e0b', 'لسه ما فعّلش التطبيق', 'warn'],
 }
-const ROLE = { rep: 'مندوب', sales: 'مبيعات', buy: 'مشتريات', acc: 'حسابات' }
+const ROLE = { rep: 'مندوب', sales: 'مبيعات', buy: 'مشتريات', acc: 'حسابات', driver: 'سواق' }
 
 export default function MapPage() {
   const [mode, setMode] = useState('month'), [layer, setLayer] = useState('both')

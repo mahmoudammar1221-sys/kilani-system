@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { api, hasToken, setToken } from './lib/api.js'
 const Ctx = createContext(null)
 export const useApp = () => useContext(Ctx)
-export const ROLE_LABEL = { admin: 'الإدارة العامة', sales: 'إدارة المبيعات', buy: 'إدارة المشتريات والمخزن', acc: 'الحسابات والخزينة' }
+export const ROLE_LABEL = { admin: 'إدارة مؤسسة الكيلاني', sales: 'إدارة المبيعات', buy: 'إدارة المشتريات والمخزن', acc: 'الحسابات والخزينة', driver: 'سواق' }
 export function Provider({ children }) {
   const [me, setMe] = useState(null), [ready, setReady] = useState(!hasToken()), [toast, setToast] = useState(null), t = useRef()
   const say = useCallback((msg, kind = 'ok') => { setToast({ msg, kind }); clearTimeout(t.current); t.current = setTimeout(() => setToast(null), 3200) }, [])

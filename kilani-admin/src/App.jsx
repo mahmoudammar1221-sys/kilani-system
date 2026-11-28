@@ -1,15 +1,22 @@
 import React, { useEffect, useState } from 'react'
 import { useApp, ROLE_LABEL } from './store.jsx'
 import Login from './pages/Login.jsx'
-import Dashboard from './pages/Dashboard.jsx'
+import Home from './pages/Home.jsx'
+import Products from './pages/Products.jsx'
+import Regions from './pages/Regions.jsx'
+import Tracking from './pages/Tracking.jsx'
+import Settings from './pages/Settings.jsx'
 import Sales from './pages/Sales.jsx'
 import Purchasing from './pages/Purchasing.jsx'
 import Accounting from './pages/Accounting.jsx'
 import MapPage from './pages/MapPage.jsx'
 
-// الإدارة العامة بتشوف كل الأقسام؛ كل قسم تاني بيشوف شاشته + الخريطة بس (حسب كود الدخول)
-const ALL = { dash: ['الإدارة العامة', '🏛️', Dashboard], sales: ['المبيعات', '🧾', Sales], buy: ['المشتريات والمخزن', '📦', Purchasing], acc: ['الحسابات والخزينة', '💰', Accounting], map: ['الخريطة', '🗺️', MapPage] }
-const BY_ROLE = { admin: ['dash', 'sales', 'buy', 'acc', 'map'], sales: ['sales', 'map'], buy: ['buy', 'map'], acc: ['acc', 'map'] }
+// الإدارة العامة: 5 تابات. باقي الأقسام: شاشتها + الخريطة بس (حسب كود الدخول).
+const NAV = {
+  home: ['الرئيسية', '🏠', Home], products: ['الأصناف', '📦', Products], regions: ['المناطق', '📍', Regions], tracking: ['التتبع', '🗺️', Tracking], settings: ['الإعدادات', '⚙️', Settings],
+  sales: ['المبيعات', '🧾', Sales], buy: ['المشتريات والمخزن', '📦', Purchasing], acc: ['الحسابات والخزينة', '💰', Accounting], map: ['الخريطة', '🗺️', MapPage],
+}
+const BY_ROLE = { admin: ['home', 'products', 'regions', 'tracking', 'settings'], sales: ['sales', 'map'], buy: ['buy', 'map'], acc: ['acc', 'map'] }
 
 export default function App() {
   const { me, ready, toast, logout } = useApp()
@@ -18,13 +25,23 @@ export default function App() {
   useEffect(() => { try { const t = localStorage.getItem('kl_theme'); if (t) document.documentElement.dataset.theme = t } catch {} }, [])
   useEffect(() => { if (me) setTab((t) => (tabs.includes(t) ? t : tabs[0])) }, [me]) // eslint-disable-line
   if (!ready) return <div className="p-6 text-mute">...</div>
-  const Page = tab && ALL[tab]?.[2]
+  const Page = tab && NAV[tab]?.[2]
+  const Btn = ({ k, side }) => (
+    <button onClick={() => setTab(k)} className={side
+      ? `flex items-center gap-3 w-full rounded-xl px-3 py-3 text-right ${tab === k ? 'bg-brand/15 text-brand font-bold' : 'text-mute hover:bg-card2'}`
+      : `flex-1 py-2 text-[11px] ${tab === k ? 'text-brand font-bold' : 'text-mute'}`}>
+      <span className={side ? 'text-xl' : 'block text-xl'}>{NAV[k][1]}</span>{NAV[k][0]}</button>)
   return (
     <div className="h-full flex flex-col">
       {toast && <div className={`fixed top-3 inset-x-3 z-[60] rounded-xl px-4 py-3 text-center font-bold shadow-xl ${toast.kind === 'bad' ? 'bg-bad text-white' : 'bg-ok text-white'}`}>{toast.msg}</div>}
       {!me ? <Login /> : (<>
-        <header className="flex items-center justify-between px-4 py-3 bg-card border-b border-line safe-t"><div><div className="font-extrabold">إدارة مؤسسة الكيلاني</div><div className="text-xs text-mute">{ROLE_LABEL[me.role]} — {me.name}</div></div><button onClick={logout} className="text-sm text-mute">خروج</button></header>
-        <main className="flex-1 overflow-auto max-w-5xl w-full mx-auto">{Page && <Page key={tab} />}</main>
-        <nav className="bg-card border-t border-line flex safe-b">{tabs.map((k) => <button key={k} onClick={() => setTab(k)} className={`flex-1 py-2 text-[11px] ${tab === k ? 'text-brand font-bold' : 'text-mute'}`}><div className="text-xl">{ALL[k][1]}</div>{ALL[k][0]}</button>)}</nav></>)}
+        <header className="flex items-center justify-between px-4 py-3 bg-card border-b border-line safe-t">
+          <div><div className="font-extrabold">إدارة مؤسسة الكيلاني</div><div className="text-xs text-mute">{me.role === 'admin' ? 'كل الأقسام' : `${ROLE_LABEL[me.role]} — ${me.name}`}</div></div>
+          <button onClick={logout} className="text-sm text-mute">خروج</button></header>
+        <div className="flex-1 min-h-0 flex">
+          <aside className="hidden md:flex flex-col gap-1 w-52 shrink-0 p-3 bg-card border-l border-line">{tabs.map((k) => <Btn key={k} k={k} side />)}</aside>
+          <main className="flex-1 min-w-0 overflow-auto"><div className="max-w-5xl mx-auto w-full">{Page && <Page key={tab} go={setTab} />}</div></main>
+        </div>
+        <nav className="md:hidden bg-card border-t border-line flex safe-b">{tabs.map((k) => <Btn key={k} k={k} />)}</nav></>)}
     </div>)
 }

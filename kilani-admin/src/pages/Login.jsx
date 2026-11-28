@@ -11,7 +11,7 @@ export default function Login() {
     try {
       const body = first ? { code: id.trim(), password: pw, device_id: deviceId() } : { ...(/^\d{6}$/.test(id.trim()) ? { code: id.trim() } : { username: id.trim() }), password: pw, device_id: deviceId() }
       const r = await api(first ? '/auth/activate' : '/auth/login', { method: 'POST', body })
-      if (r.role === 'rep') { say('حسابات المناديب بتدخل من تطبيق المناديب', 'bad'); setBusy(false); return }
+      if (r.role === 'rep' || r.role === 'driver') { say(r.role === 'rep' ? 'حسابات المناديب بتدخل من تطبيق المناديب' : 'حسابات السواقين بتدخل من تطبيق السواق', 'bad'); setBusy(false); return }
       setToken(r.access_token); await boot()
     } catch (err) { say(err.message, 'bad') }
     setBusy(false)
