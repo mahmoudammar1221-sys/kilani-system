@@ -5,11 +5,11 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..models import (Approval, Category, Collection, Customer, Distribution, DistributionLine, Invoice, InvoiceLine, Product,
-                      ProductList, ProductListItem, Purchase, PurchaseLine, Supplier, User)
+                      ProductList, ProductListItem, Purchase, PurchaseLine, RepReturn, RepReturnLine, Supplier, User)
 from ..schemas import (CollectionIn, CustomerIn, CustomerOut, DistributionIn, InvoiceIn, InvoiceOut, ListIn, PriceIn, ProductIn,
-                       ProductOut, PurchaseIn, PurchaseOut, SupplierIn, SupplierPayIn, SyncBatch)
+                       ProductOut, ProductPatch, PurchaseIn, PurchaseOut, RepReturnIn, SupplierIn, SupplierPayIn, SyncBatch)
 from ..security import current_user, require
-from ..services import accounting_rules as acc, audit, invoices as inv_svc, ledger, stock
+from ..services import accounting_rules as acc, audit, catalog, invoices as inv_svc, ledger, stock
 from ..util import ean13, today_cairo
 
 router = APIRouter()
@@ -32,13 +32,28 @@ def add_category(name: str, db: Session = Depends(get_db), u: User = Depends(req
 
 
 @router.get("/products", response_model=list[ProductOut], tags=["catalog"])
-def products(db: Session = Depends(get_db), u: User = Depends(current_user)):
-    """الرصيد المتاح في العربية بيجي من /stock/me (للمندوب) ولو الإدارة عدّلت صنف المندوب بيشوفه فوراً."""
-    rows = db.scalars(select(Product).where(Product.active.is_(True)).order_by(Product.category_id, Product.id)).all()
-    out = [ProductOut.model_validate(p) for p in rows]
-    if u.role == "rep":  # المندوب مايشوفش سعر التكلفة
-        for o in out:
+def products(include_inactive: bool = False, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """قايمة الأصناف الواحدة: كل تطبيق بيشوف اللي الإدارة سمحتله بيه.
+    المندوب بيشوف أصناف منطقته بأسعار بيعها، وسعر الشراء مخفي عن المندوب والمبيعات. السواق مالوش أصناف."""
+    if u.role == "driver":
+        return []
+    q = select(Product).order_by(Product.category_id, Product.id)
+    if not (include_inactive and u.role == "admin"):
+        q = q.where(Product.active.is_(True))
+    rows = [p for p in db.scalars(q).all() if catalog.visible_to(u.role, p)]
+    prices = None
+    if u.role == "rep":
+        reg = catalog.region_of_rep(db, u.id)
+        prices = catalog.region_prices(db, reg.id) if reg else {}
+        rows = [p for p in rows if p.id in prices]
+    out = []
+    for p in rows:
+        o = ProductOut.model_validate(p)
+        if prices is not None:
+            o.price_c = prices[p.id]
+        if not catalog.can_see_cost(u.role):
             o.cost_c = None
+        out.append(o)
     return out
 
 
@@ -48,7 +63,7 @@ def add_product(d: ProductIn, db: Session = Depends(get_db), u: User = Depends(r
     nxt = (db.scalar(select(func.coalesce(func.max(Product.id), 0))) or 0) + 1
     p = Product(name=d.name, category_id=d.category_id, unit_type=d.unit_type, pieces=d.pieces, weight_g=d.weight_g,
                 price_c=d.price_c, cost_c=cost, barcode=ean13(nxt), perishable=d.perishable, min_stock=d.min_stock,
-                voice_keys=d.voice_keys or [d.name])
+                voice_keys=d.voice_keys or [d.name], visible_sales=d.visible_sales, visible_buy=d.visible_buy, visible_reps=d.visible_reps)
     db.add(p)
     try:
         db.flush()
@@ -58,9 +73,28 @@ def add_product(d: ProductIn, db: Session = Depends(get_db), u: User = Depends(r
     return p
 
 
+@router.patch("/products/{pid}", response_model=ProductOut, tags=["catalog"])
+def update_product(pid: int, d: ProductPatch, db: Session = Depends(get_db), u: User = Depends(require())):
+    """تعديل صنف (الإدارة بس): الاسم والوحدة وسعر الشراء والظهور. الفواتير القديمة أسعارها وتكلفتها متثبّتة ومبتتغيّرش."""
+    p = db.get(Product, pid)
+    if not p:
+        raise HTTPException(404, "غير موجود")
+    changes = d.model_dump(exclude_unset=True)
+    for k, v in changes.items():
+        if k in ("name", "category_id", "unit_type", "price_c", "cost_c", "perishable", "min_stock", "active", "visible_sales", "visible_buy", "visible_reps") and v is None:
+            continue
+        setattr(p, k, v)
+    try:
+        db.flush()
+    except Exception:
+        raise HTTPException(422, "بيانات الصنف غير صالحة (كيس لازم عدد قطع، طبق لازم وزن)")
+    audit.log(db, u, "product.update", "product", pid, **{k: v for k, v in changes.items() if k in ("price_c", "cost_c", "active", "visible_sales", "visible_buy", "visible_reps")})
+    return p
+
+
 @router.patch("/products/{pid}/price", response_model=ProductOut, tags=["catalog"])
-def quick_price(pid: int, d: PriceIn, db: Session = Depends(get_db), u: User = Depends(require("buy"))):
-    """تعديل سريع للسعر بجانب كل صنف في شاشة الأصناف."""
+def quick_price(pid: int, d: PriceIn, db: Session = Depends(get_db), u: User = Depends(require())):
+    """تعديل سريع للسعر العام (الإدارة بس). أسعار المناطق بتتعدّل من شاشة المناطق."""
     p = db.get(Product, pid)
     if not p:
         raise HTTPException(404, "غير موجود")
@@ -101,6 +135,8 @@ def add_list(d: ListIn, db: Session = Depends(get_db), u: User = Depends(require
 # ---------- العملاء ----------
 @router.get("/customers", response_model=list[CustomerOut], tags=["customers"])
 def customers(db: Session = Depends(get_db), u: User = Depends(current_user)):
+    if u.role == "driver":
+        return []
     q = select(Customer).where(Customer.status != "rejected").order_by(Customer.id)
     if u.role == "rep":
         q = q.where(Customer.rep_id == u.id)
@@ -209,7 +245,7 @@ def my_stock(db: Session = Depends(get_db), u: User = Depends(require("rep"))):
 @router.get("/stock/main", tags=["stock"])
 def main_stock(db: Session = Depends(get_db), u: User = Depends(require("buy", "sales", "acc"))):
     bal = stock.balances(db, stock.MAIN)
-    prods = db.scalars(select(Product).where(Product.active.is_(True))).all()
+    prods = [p for p in db.scalars(select(Product).where(Product.active.is_(True))).all() if catalog.visible_to(u.role, p)]
     return {"items": [{"product_id": p.id, "name": p.name, "qty": bal.get(p.id, 0), "min": p.min_stock} for p in prods],
             "shortages": stock.low_stock(db)}
 
@@ -286,9 +322,12 @@ def create_purchase(d: PurchaseIn, db: Session = Depends(get_db), u: User = Depe
     total = sum(l.qty * l.cost_c for l in d.lines)
     if d.paid_c > total:
         raise HTTPException(422, "المدفوع أكبر من إجمالي الفاتورة")
-    prods = {p.id for p in db.scalars(select(Product).where(Product.id.in_({l.product_id for l in d.lines})))}
-    if len(prods) != len({l.product_id for l in d.lines}):
+    found = {p.id: p for p in db.scalars(select(Product).where(Product.id.in_({l.product_id for l in d.lines})))}
+    if len(found) != len({l.product_id for l in d.lines}):
         raise HTTPException(422, "صنف غير موجود")
+    for p_ in found.values():
+        if u.role == "buy" and not p_.visible_buy:
+            raise HTTPException(422, f"الصنف «{p_.name}» مش متاح للمشتريات")
     day = today_cairo()
     no = f"B-{(db.scalar(select(func.coalesce(func.max(Purchase.id), 0))) or 0) + 1000}"
     p = Purchase(client_uuid=d.client_uuid, no=no, kind=d.kind, supplier_id=sup.id, created_by=u.id, day=day,
@@ -332,3 +371,59 @@ def pay_supplier(sid: int, d: SupplierPayIn, db: Session = Depends(get_db), u: U
     ledger.post(db, acc.supplier_payment_entry(d.amount_c), day=today_cairo(), memo=f"سداد مورد {s.name}", source_type="supplier", source_id=sid, user=u)
     audit.log(db, u, "supplier.pay", "supplier", sid, amount=d.amount_c)
     return {"balance_c": s.balance_c}
+
+
+# ---------- الراجع: المندوب يسلّم المتبقي للمخزن ----------
+@router.post("/rep-returns", tags=["stock"])
+def rep_return(d: RepReturnIn, db: Session = Depends(get_db), u: User = Depends(require("buy"))):
+    """استلام الراجع (المشتريات/المخزن): البضاعة اللي كانت مع المندوب وما اتباعتش.
+    السليم بيرجع المخزن الرئيسي بسعر الشراء (حركة بضاعة، مش خسارة). التالف بيتسجّل خسارة."""
+    rep = db.get(User, d.rep_id)
+    if not rep or rep.role != "rep":
+        raise HTTPException(422, "مندوب غير صحيح")
+    need = {}
+    for l in d.lines:
+        need[l.product_id] = need.get(l.product_id, 0) + l.qty
+    prods = {p.id: p for p in db.scalars(select(Product).where(Product.id.in_(need)))}
+    if len(prods) != len(need):
+        raise HTTPException(422, "صنف غير موجود")
+    stock.lock_rep(db, d.rep_id)
+    stock.require_available(db, stock.loc_rep(d.rep_id), need, {i: p.name for i, p in prods.items()})
+    day = today_cairo()
+    rr = RepReturn(rep_id=d.rep_id, day=day, created_by=u.id)
+    db.add(rr)
+    db.flush()
+    good = spoiled = 0
+    for l in d.lines:
+        p = prods[l.product_id]
+        db.add(RepReturnLine(return_id=rr.id, product_id=p.id, qty=l.qty, condition=l.condition, cost_c=p.cost_c))
+        if l.condition == "good":
+            stock.move(db, p.id, stock.loc_rep(d.rep_id), -l.qty, "rep_return", day, "rep_return", rr.id)
+            stock.move(db, p.id, stock.MAIN, l.qty, "rep_return", day, "rep_return", rr.id)
+            good += l.qty * p.cost_c
+        else:
+            stock.move(db, p.id, stock.loc_rep(d.rep_id), -l.qty, "rep_spoil", day, "rep_return", rr.id)
+            spoiled += l.qty * p.cost_c
+    je = ledger.post(db, acc.rep_return_entry(good, spoiled), day=day, memo=f"راجع من {rep.name}", source_type="rep_return", source_id=rr.id, user=u)
+    rr.journal_entry_id = je.id
+    audit.log(db, u, "rep_return.create", "rep", d.rep_id, good=good, spoiled=spoiled)
+    return {"id": rr.id, "good_cost_c": good, "spoiled_cost_c": spoiled, "total_c": good + spoiled}
+
+
+@router.get("/rep-returns", tags=["stock"])
+def list_rep_returns(day: date | None = None, rep_id: int | None = None, limit: int = Query(100, le=500),
+                     db: Session = Depends(get_db), u: User = Depends(require("rep", "buy", "sales", "acc"))):
+    q = select(RepReturn, User.name).join(User, User.id == RepReturn.rep_id).order_by(RepReturn.id.desc()).limit(limit)
+    if u.role == "rep":
+        q = q.where(RepReturn.rep_id == u.id)
+    elif rep_id:
+        q = q.where(RepReturn.rep_id == rep_id)
+    if day:
+        q = q.where(RepReturn.day == day)
+    out = []
+    for r, rep_name in db.execute(q):
+        ls = db.execute(select(RepReturnLine, Product.name).join(Product, Product.id == RepReturnLine.product_id).where(RepReturnLine.return_id == r.id)).all()
+        out.append({"id": r.id, "day": str(r.day), "rep_id": r.rep_id, "rep": rep_name,
+                    "total_c": sum(l.qty * l.cost_c for l, _ in ls),
+                    "lines": [{"product_id": l.product_id, "name": n, "qty": l.qty, "condition": l.condition, "cost_c": l.cost_c} for l, n in ls]})
+    return out

@@ -139,3 +139,25 @@ class Collection(Base):
     amount_c: Mapped[int] = mapped_column(Money)
     day: Mapped[date] = mapped_column(Date)
     created_at: Mapped[datetime] = ts_col()
+
+
+class RepReturn(Base):
+    """الراجع: بضاعة كانت مع المندوب وما اتباعتش، بيسلّمها للمخزن (بسعر الشراء). مش خسارة إلا التالف منها."""
+    __tablename__ = "rep_returns"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    rep_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = ts_col()
+    journal_entry_id: Mapped[int | None] = mapped_column(Integer)
+
+
+class RepReturnLine(Base):
+    __tablename__ = "rep_return_lines"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    return_id: Mapped[int] = mapped_column(ForeignKey("rep_returns.id", ondelete="CASCADE"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    qty: Mapped[int] = mapped_column(Integer)
+    condition: Mapped[str] = mapped_column(String(8))        # good (رجع المخزن) | spoiled (تالف)
+    cost_c: Mapped[int] = mapped_column(Money)               # سعر الشراء وقت الإرجاع (متثبّت)
+    __table_args__ = (CheckConstraint("qty > 0", name="ck_rrl_qty"),)

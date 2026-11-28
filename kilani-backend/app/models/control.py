@@ -30,6 +30,7 @@ class RepDayCloseLine(Base):
     expected: Mapped[int] = mapped_column(Integer)
     actual: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(8))
+    returned: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # اللي سلّمه للمخزن (الراجع) قبل القفل
 
 
 class Handover(Base):
@@ -112,6 +113,7 @@ class Expense(Base):
     note: Mapped[str | None] = mapped_column(String(200))
     scope: Mapped[str] = mapped_column(String(8), default="regular", server_default="regular")   # regular | special
     invoice_id: Mapped[int | None] = mapped_column(ForeignKey("invoices.id"))                    # الفاتورة الخاصة المرتبطة
+    driver_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)            # تكاليف عربية سواق
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = ts_col()
     __table_args__ = (CheckConstraint("amount_c > 0", name="ck_exp_pos"),)

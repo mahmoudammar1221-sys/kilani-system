@@ -1,4 +1,4 @@
-"""مطابقة آخر اليوم للمندوب: المتوقع = رصيد أول اليوم + المستلم − المباع − الهدايا − الاستبدال."""
+"""مطابقة آخر اليوم للمندوب: المتوقع = رصيد أول اليوم + المستلم − المباع − الهدايا − الاستبدال − الراجع للمخزن."""
 from __future__ import annotations
 from dataclasses import dataclass
 
@@ -14,10 +14,11 @@ class RecRow:
     actual: int
     perishable: bool = False
     cost_c: int = 0
+    returned: int = 0           # سلّمه للمخزن (راجع سليم أو تالف) قبل القفل
 
     @property
     def expected(self) -> int:
-        return self.opening + self.received - self.sold - self.gifts - self.replaced
+        return self.opening + self.received - self.sold - self.gifts - self.replaced - self.returned
 
     @property
     def diff(self) -> int:

@@ -25,12 +25,13 @@ def rows_for(db: Session, rep_id: int, day: date, actual: dict[int, int] | None 
     sold = _sum(db, rep_id, day, ("sale", "void_sale"), -1)
     gifts = _sum(db, rep_id, day, ("gift", "void_gift"), -1)
     repl = _sum(db, rep_id, day, ("replace", "void_replace"), -1)
-    ids = set(opening) | set(received) | set(sold) | set(gifts) | set(repl)
+    returned = _sum(db, rep_id, day, ("rep_return", "rep_spoil"), -1)      # الراجع: سلّمه للمخزن أو اتسجّل تالف
+    ids = set(opening) | set(received) | set(sold) | set(gifts) | set(repl) | set(returned)
     prods = {p.id: p for p in db.scalars(select(Product).where(Product.id.in_(ids))).all()} if ids else {}
     out = []
     for pid in sorted(ids):
         r = RecRow(pid, opening.get(pid, 0), received.get(pid, 0), sold.get(pid, 0), gifts.get(pid, 0), repl.get(pid, 0), 0,
-                   prods[pid].perishable, prods[pid].cost_c)
+                   prods[pid].perishable, prods[pid].cost_c, returned.get(pid, 0))
         r.actual = (actual or {}).get(pid, r.expected)
         out.append(r)
     return out
@@ -68,7 +69,7 @@ def close_day(db: Session, user: User, rep_id: int, day: date, actual: dict[int,
     status = {x["product_id"]: x["status"] for x in rec["rows"]}
     for r in rows:
         db.add(RepDayCloseLine(close_id=c.id, product_id=r.product_id, opening=r.opening, received=r.received, sold=r.sold,
-                               gifts=r.gifts, replaced=r.replaced, expected=r.expected, actual=r.actual, status=status[r.product_id]))
+                               gifts=r.gifts, replaced=r.replaced, returned=r.returned, expected=r.expected, actual=r.actual, status=status[r.product_id]))
         if r.diff != 0:   # نظبّط رصيد العربية على الفعلي ونسجّل الفرق
             stock.move(db, r.product_id, loc, r.diff, "shortage" if r.diff < 0 else "excess", day, "close", c.id)
         if r.spoil_qty:

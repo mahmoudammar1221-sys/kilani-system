@@ -8,7 +8,7 @@ from ..config import settings
 from ..models import (Approval, Customer, Invoice, InvoiceLine, Product, RepDayClose, StockMovement, User, invoice_seq)
 from ..schemas import InvoiceIn
 from ..util import today_cairo
-from . import accounting_rules as acc, ledger, stock, audit
+from . import accounting_rules as acc, catalog, ledger, stock, audit
 from .anomaly_rules import haversine_m
 from .invoice_calc import InvoiceError, Line, compute_invoice, limit_flags
 
@@ -85,7 +85,22 @@ def create_or_edit(db: Session, user: User, d: InvoiceIn, invoice_id: int | None
     if len(prods) != len(pids):
         _err(422, "فيه صنف غير موجود أو موقوف")
     mul = float(cust.price_mul)
-    base = {pid: round(p.price_c * mul) for pid, p in prods.items()}
+    if special:       # الفاتورة الخاصة (إدارة المبيعات): السعر العام للصنف
+        if user.role == "sales":
+            for p in prods.values():
+                if not p.visible_sales:
+                    _err(422, f"الصنف «{p.name}» مش متاح للمبيعات")
+        raw = {pid: p.price_c for pid, p in prods.items()}
+    else:             # فاتورة المندوب: سعر منطقته، والصنف لازم يكون في قايمة المنطقة
+        reg = catalog.region_of_rep(db, rep_id)
+        if not reg:
+            _err(422, "المندوب ده مش متربط بمنطقة — كلّم الإدارة")
+        rp = catalog.region_prices(db, reg.id)
+        for pid, p in prods.items():
+            if pid not in rp or not p.visible_reps:
+                _err(422, f"الصنف «{p.name}» مش متاح في منطقتك")
+        raw = {pid: rp[pid] for pid in prods}
+    base = {pid: round(v * mul) for pid, v in raw.items()}
     lines, sale_checks = [], []
     for l in d.lines:
         p = prods[l.product_id]

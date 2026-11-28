@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Float, JSON, CheckConstraint, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Float, JSON, CheckConstraint, UniqueConstraint, true
 from sqlalchemy.orm import Mapped, mapped_column
 from .base import Base, Money, ts_col
 
@@ -26,6 +26,10 @@ class Product(Base):
     min_stock: Mapped[int] = mapped_column(Integer, default=0)         # تنبيه النواقص في المخزن الرئيسي
     voice_keys: Mapped[list | None] = mapped_column(JSON)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # الظهور: الإدارة بتحدد الصنف يظهر لمين (الأصناف قائمة واحدة، والتطبيقات بتقرا منها)
+    visible_sales: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    visible_buy: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    visible_reps: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     updated_at: Mapped[datetime] = ts_col()
     __table_args__ = (
         CheckConstraint("price_c >= 0 AND cost_c >= 0", name="ck_prod_money"),
@@ -61,3 +65,21 @@ class Customer(Base):
     price_mul: Mapped[float] = mapped_column(Numeric(6, 4), default=1)
     created_at: Mapped[datetime] = ts_col()
     __table_args__ = (CheckConstraint("debt_c >= 0 AND credit_c >= 0", name="ck_cust_nonneg"),)
+
+
+class Region(Base):
+    """منطقة = مندوب ثابت + أصناف بأسعار بيع خاصة بيها. سعر الشراء واحد في كل المناطق (على الصنف نفسه)."""
+    __tablename__ = "regions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    rep_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), unique=True)   # مندوب واحد بس لكل منطقة
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = ts_col()
+
+
+class RegionProduct(Base):
+    __tablename__ = "region_products"
+    region_id: Mapped[int] = mapped_column(ForeignKey("regions.id", ondelete="CASCADE"), primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)
+    price_c: Mapped[int] = mapped_column(Money)
+    __table_args__ = (CheckConstraint("price_c >= 0", name="ck_rp_price"),)

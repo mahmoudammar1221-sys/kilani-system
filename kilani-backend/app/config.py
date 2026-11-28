@@ -26,6 +26,7 @@ class Settings:
     location_tolerance_m: int = int(os.getenv("LOCATION_TOLERANCE_M", "100"))
     special_purchase_limit_c: int = int(os.getenv("SPECIAL_PURCHASE_LIMIT_C", "5000000"))  # 50,000 ج
     tracking_lost_after_min: int = int(os.getenv("TRACKING_LOST_AFTER_MIN", "10"))
+    driver_expense_alert_c: int = int(os.getenv("DRIVER_EXPENSE_ALERT_C", "100000"))   # 1,000 ج: أي تكلفة عربية فوقها بتتعلّم تنبيه
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
     admin_password: str = os.getenv("ADMIN_PASSWORD", "")
 

@@ -37,7 +37,7 @@ class TokenOut(BaseModel):
 class UserIn(BaseModel):
     username: str | None = None
     name: str
-    role: Literal["admin", "rep", "sales", "buy", "acc"]
+    role: Literal["admin", "rep", "sales", "buy", "acc", "driver"]
     password: str | None = Field(default=None, min_length=6)
     price_limit_pct: int = 5
     gift_limit_c: int = 6000
@@ -54,9 +54,14 @@ class UserOut(ORM):
     tracking_on: bool
 
 
+class ProfileIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+
+
 class CodeIn(BaseModel):
-    app: Literal["reps", "sales", "buy", "acc"]
-    holder_name: str | None = None
+    """توليد كود: اختار الدور واكتب اسم الموظف، والسيرفر بيعمل الموظف والكود مع بعض."""
+    app: Literal["reps", "sales", "buy", "acc", "driver"]
+    holder_name: str | None = Field(default=None, max_length=120)
     user_id: int | None = None
 
 
@@ -67,6 +72,8 @@ class CodeOut(ORM):
     holder_name: str | None
     status: str
     device_id: str | None
+    user_id: int | None = None
+    activated_at: datetime | None = None
 
 
 # ---- catalog ----
@@ -81,6 +88,27 @@ class ProductIn(BaseModel):
     perishable: bool = False
     min_stock: int = 0
     voice_keys: list[str] | None = None
+    visible_sales: bool = True
+    visible_buy: bool = True
+    visible_reps: bool = True
+
+
+class ProductPatch(BaseModel):
+    """تعديل صنف (الإدارة بس). أي حقل مش مبعوت بيفضل زي ما هو."""
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    category_id: int | None = None
+    unit_type: Literal["piece", "bag", "tray"] | None = None
+    pieces: int | None = None
+    weight_g: int | None = None
+    price_c: int | None = Field(default=None, ge=0)      # السعر العام (للفواتير الخاصة)
+    cost_c: int | None = Field(default=None, ge=0)       # سعر الشراء (واحد لكل المناطق)
+    perishable: bool | None = None
+    min_stock: int | None = Field(default=None, ge=0)
+    voice_keys: list[str] | None = None
+    visible_sales: bool | None = None
+    visible_buy: bool | None = None
+    visible_reps: bool | None = None
+    active: bool | None = None
 
 
 class PriceIn(BaseModel):
@@ -100,6 +128,9 @@ class ProductOut(ORM):
     perishable: bool
     min_stock: int
     active: bool
+    visible_sales: bool = True
+    visible_buy: bool = True
+    visible_reps: bool = True
 
 
 class ListIn(BaseModel):
@@ -279,3 +310,39 @@ class ChatIn(BaseModel):
     body: str | None = None
     kind: Literal["text", "voice"] = "text"
     voice_secs: int | None = None
+
+
+# ---- regions ----
+class RegionIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    rep_id: int | None = None
+
+
+class RegionPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    rep_id: int | None = None            # لو اتبعت null يتشال المندوب من المنطقة
+    active: bool | None = None
+
+
+class RegionPriceIn(BaseModel):
+    price_c: int = Field(ge=0)
+
+
+# ---- الراجع (المندوب يسلّم المتبقي للمخزن) ----
+class ReturnLineIn(BaseModel):
+    product_id: int
+    qty: int = Field(gt=0)
+    condition: Literal["good", "spoiled"] = "good"
+
+
+class RepReturnIn(BaseModel):
+    rep_id: int
+    lines: list[ReturnLineIn] = Field(min_length=1)
+
+
+# ---- تكاليف عربية السواق ----
+class DriverExpenseIn(BaseModel):
+    category: str = Field(min_length=1, max_length=40)
+    amount_c: int = Field(gt=0)
+    note: str | None = Field(default=None, max_length=200)
+    driver_id: int | None = None         # للإدارة/الحسابات بس (السواق بيسجّل على نفسه)

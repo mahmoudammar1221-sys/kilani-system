@@ -9,9 +9,10 @@ AP, CUST_CREDIT = "2000", "2100"
 REVENUE, RETURNS, COGS, LOSS, GIFTS, SHORTAGE = "4000", "4100", "5000", "5100", "5200", "5300"
 EXPENSE_ACCOUNTS = {
     "إيجار": "6100", "مرتبات": "6200", "كهرباء": "6300", "مياه": "6300", "نت وتليفونات": "6400",
-    "بنزين": "6500", "صيانة عربيات": "6600", "سلف": "6700", "تغليف": "6800", "عمولات": "6900", "تالف": LOSS,
+    "بنزين": "6500", "صيانة عربيات": "6600", "تغيير زيت": "6600", "إصلاحات": "6600", "إطارات": "6600", "غسيل عربية": "6600", "رخصة وتأمين": "6600", "سلف": "6700", "تغليف": "6800", "عمولات": "6900", "تالف": LOSS,
 }
 OTHER_EXPENSE = "6990"
+DRIVER_CATEGORIES = ("بنزين", "تغيير زيت", "إصلاحات", "إطارات", "غسيل عربية", "رخصة وتأمين", "أخرى")   # تكاليف عربية السواق
 Entry = list  # [(account_code, debit_c, credit_c), ...]
 
 
@@ -66,6 +67,11 @@ def supplier_payment_entry(amount_c: int) -> Entry:
 def distribution_entry(cost_c: int) -> Entry:
     """تحويل بضاعة من المخزن الرئيسي لعهدة المندوب (بالتكلفة)."""
     return check_balanced([(REP_STOCK, cost_c, 0), (MAIN_STOCK, 0, cost_c)])
+
+
+def rep_return_entry(good_cost_c: int, spoiled_cost_c: int) -> Entry:
+    """الراجع: السليم بيرجع المخزن الرئيسي بسعر الشراء (مش خسارة)، والتالف بيتسجّل خسارة."""
+    return check_balanced([(MAIN_STOCK, good_cost_c, 0), (LOSS, spoiled_cost_c, 0), (REP_STOCK, 0, good_cost_c + spoiled_cost_c)])
 
 
 def spoilage_entry(cost_c: int, source: str = REP_STOCK) -> Entry:

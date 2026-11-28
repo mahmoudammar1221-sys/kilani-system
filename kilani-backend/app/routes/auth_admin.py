@@ -6,12 +6,13 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..models import ActivationCode, AuditLog, RepDayClose, User
-from ..schemas import ChangePasswordIn, ActivateIn, CodeIn, CodeOut, LoginIn, TokenOut, UserIn, UserOut
+from ..schemas import ChangePasswordIn, ActivateIn, CodeIn, CodeOut, LoginIn, ProfileIn, TokenOut, UserIn, UserOut
 from ..security import ROLE_LABELS, current_user, hash_password, make_token, require, verify_password
 from ..services import audit
 from ..util import today_cairo
 
 router = APIRouter()
+APP_ROLE = {"reps": "rep", "sales": "sales", "buy": "buy", "acc": "acc", "driver": "driver"}   # تطبيق الكود → دور الموظف
 
 
 def _token(u: User) -> TokenOut:
@@ -54,6 +55,14 @@ def me(u: User = Depends(current_user)):
     return u
 
 
+@router.patch("/auth/me", response_model=UserOut, tags=["auth"])
+def update_me(d: ProfileIn, db: Session = Depends(get_db), u: User = Depends(require())):
+    """تغيير اسم الإدارة (من الإعدادات)."""
+    old, u.name = u.name, d.name.strip()
+    audit.log(db, u, "profile.name", "user", u.id, old=old, new=u.name)
+    return u
+
+
 @router.post("/auth/change-password", tags=["auth"])
 def change_password(d: ChangePasswordIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
     if not verify_password(d.old_password, u.pass_hash):
@@ -92,30 +101,59 @@ def set_limits(uid: int, price_limit_pct: int, gift_limit_c: int, db: Session = 
 
 @router.post("/admin/codes", response_model=CodeOut, tags=["admin"])
 def create_code(d: CodeIn, db: Session = Depends(get_db), me: User = Depends(require())):
-    """أكتر من كود لكل تطبيق، والإدارة بتشوف كل الأكواد."""
+    """توليد كود تفعيل: اختار الدور واكتب اسم الموظف ← السيرفر بيعمل الموظف والكود مع بعض.
+    (أو ابعت user_id لموظف موجود.) الموظف بيدخل الكود في تطبيقه ويحط كلمة سره."""
+    role = APP_ROLE[d.app]
+    if d.user_id:
+        user = db.get(User, d.user_id)
+        if not user or user.role != role:
+            raise HTTPException(422, "الموظف ده مش بتاع التطبيق ده")
+        name = d.holder_name or user.name
+    else:
+        name = (d.holder_name or "").strip()
+        if len(name) < 2:
+            raise HTTPException(422, "اكتب اسم الموظف")
+        user = User(name=name, role=role)
+        db.add(user)
+        db.flush()
     for _ in range(10):
         code = f"{secrets.randbelow(900000) + 100000}"
         if not db.scalar(select(ActivationCode.id).where(ActivationCode.code == code)):
             break
-    c = ActivationCode(app=d.app, code=code, holder_name=d.holder_name, user_id=d.user_id)
+    c = ActivationCode(app=d.app, code=code, holder_name=name, user_id=user.id)
     db.add(c)
     db.flush()
-    audit.log(db, me, "code.create", "code", c.id, app=d.app)
+    audit.log(db, me, "code.create", "code", c.id, app=d.app, staff=user.id)
     return c
 
 
 @router.get("/admin/codes", response_model=list[CodeOut], tags=["admin"])
 def list_codes(db: Session = Depends(get_db), me: User = Depends(require())):
-    return db.scalars(select(ActivationCode).order_by(ActivationCode.id)).all()
+    return db.scalars(select(ActivationCode).order_by(ActivationCode.id.desc())).all()
 
 
 @router.patch("/admin/codes/{cid}", response_model=CodeOut, tags=["admin"])
 def code_status(cid: int, status: str, db: Session = Depends(get_db), me: User = Depends(require())):
+    """إيقاف/تشغيل الكود. إيقاف الكود بيوقف الموظف نفسه (بيطلع من التطبيق فوراً)، وتشغيله بيرجّعه."""
     c = db.get(ActivationCode, cid)
     if not c or status not in ("active", "stopped"):
         raise HTTPException(422, "طلب غير صالح")
     c.status = status
+    u = db.get(User, c.user_id) if c.user_id else None
+    if u and u.role != "admin":
+        u.active = status == "active"
     audit.log(db, me, "code." + status, "code", cid)
+    return c
+
+
+@router.post("/admin/codes/{cid}/reset-device", response_model=CodeOut, tags=["admin"])
+def code_reset_device(cid: int, db: Session = Depends(get_db), me: User = Depends(require())):
+    """فك ربط الكود بالجهاز (لو الموظف غيّر موبايله)."""
+    c = db.get(ActivationCode, cid)
+    if not c:
+        raise HTTPException(404, "غير موجود")
+    c.device_id = None
+    audit.log(db, me, "code.reset_device", "code", cid)
     return c
 
 

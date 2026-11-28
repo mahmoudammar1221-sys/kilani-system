@@ -9,7 +9,7 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str | None] = mapped_column(String(60), unique=True)
     name: Mapped[str] = mapped_column(String(120))
-    role: Mapped[str] = mapped_column(String(10))            # admin | rep | sales | buy | acc
+    role: Mapped[str] = mapped_column(String(10))            # admin | rep | sales | buy | acc | driver
     pass_hash: Mapped[str | None] = mapped_column(String(200))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     price_limit_pct: Mapped[int] = mapped_column(Integer, default=5)
@@ -24,7 +24,7 @@ class User(Base):
 class ActivationCode(Base):
     __tablename__ = "activation_codes"
     id: Mapped[int] = mapped_column(primary_key=True)
-    app: Mapped[str] = mapped_column(String(10))             # reps | sales | buy | acc
+    app: Mapped[str] = mapped_column(String(10))             # reps | sales | buy | acc | driver
     code: Mapped[str] = mapped_column(String(12), unique=True)
     holder_name: Mapped[str | None] = mapped_column(String(120))
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))

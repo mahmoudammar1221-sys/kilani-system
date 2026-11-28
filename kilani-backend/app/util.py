@@ -25,3 +25,12 @@ def ean13(serial: int) -> str:
     base = f"6224701{serial % 100000:05d}"
     s = sum(int(c) * (3 if i % 2 else 1) for i, c in enumerate(base))
     return base + str((10 - s % 10) % 10)
+
+
+def period(mode: str, d: date) -> tuple[date, date]:
+    """الفترة [من، إلى) حسب النوع: يوم / شهر / سنة."""
+    if mode == "day":
+        return d, d + timedelta(days=1)
+    if mode == "month":
+        return month_bounds(d.year, d.month)
+    return date(d.year, 1, 1), date(d.year + 1, 1, 1)

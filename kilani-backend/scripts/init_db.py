@@ -4,7 +4,7 @@ from pathlib import Path
 from sqlalchemy import select, text
 from app.config import settings
 from app.db import SessionLocal, engine
-from app.models import Account, Base, Category, FixedCost, User, Product, Customer, Supplier
+from app.models import Account, Base, Category, FixedCost, User, Product, Customer, Region, RegionProduct, Supplier
 from app.security import hash_password
 from app.util import ean13
 
@@ -57,9 +57,18 @@ def seed_demo(db):
     for i, (n, c, t, pcs, w, price, per) in enumerate(P, 1):
         db.add(Product(name=n, category_id=cats[c], unit_type=t, pieces=pcs, weight_g=w, price_c=price, cost_c=round(price * .88),
                        barcode=ean13(i), perishable=per, min_stock=20, voice_keys=[n]))
-    for username, name, role in [("rep1", "أحمد", "rep"), ("rep2", "محمود", "rep"), ("sales1", "مدير المبيعات", "sales"), ("buy1", "مسؤول المشتريات", "buy"), ("acc1", "المحاسب", "acc")]:
+    for username, name, role in [("rep1", "أحمد", "rep"), ("rep2", "محمود", "rep"), ("sales1", "مدير المبيعات", "sales"), ("buy1", "مسؤول المشتريات", "buy"), ("acc1", "المحاسب", "acc"), ("driver1", "سواق تجريبي", "driver")]:
         db.add(User(username=username, name=name, role=role, pass_hash=hash_password("Demo1234")))
     db.flush()
+    # كل مندوب ليه منطقته (مندوب واحد لكل منطقة) وأصنافها بأسعار بيع المنطقة
+    prods = db.scalars(select(Product)).all()
+    for username in ("rep1", "rep2"):
+        rep = db.scalar(select(User).where(User.username == username))
+        reg = Region(name=f"منطقة {rep.name}", rep_id=rep.id)
+        db.add(reg)
+        db.flush()
+        for pr in prods:
+            db.add(RegionProduct(region_id=reg.id, product_id=pr.id, price_c=pr.price_c))
     r1 = db.scalar(select(User.id).where(User.username == "rep1"))
     for n, lat, lng in [("بقالة السلام", 30.0444, 31.2357), ("كافيتيريا الجامعة", 30.0461, 31.2402)]:
         db.add(Customer(name=n, icon="🏪", rep_id=r1, lat=lat, lng=lng, status="active"))

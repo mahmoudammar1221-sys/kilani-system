@@ -1,4 +1,4 @@
-"""لوحة الإدارة والتقارير والتصدير. صافي الربح = ربح الفواتير (إيراد − COGS − هدايا − استبدال) − المصروفات."""
+"""التقارير والتصدير. لوحة الإدارة وكروتها في services/cards.py (حساب واحد لكل الأرقام)."""
 from __future__ import annotations
 from calendar import monthrange
 from datetime import date, datetime, timedelta
@@ -6,16 +6,8 @@ from io import BytesIO
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from ..models import (Collection, Customer, Expense, FixedCost, Invoice, Purchase, Supplier, User, JournalEntry, JournalLine, Account)
-from .pure_extras import fixed_for_days, split_debts
-
-
-def period(mode: str, d: date) -> tuple[date, date]:
-    if mode == "day":
-        return d, d + timedelta(days=1)
-    if mode == "month":
-        a = d.replace(day=1)
-        return a, (a.replace(year=a.year + 1, month=1) if a.month == 12 else a.replace(month=a.month + 1))
-    return date(d.year, 1, 1), date(d.year + 1, 1, 1)
+from ..util import period      # noqa: F401 (بيتستخدم من routes)
+from . import cards
 
 
 def _s(db, col, *where):
@@ -27,36 +19,8 @@ def _inv_scope(scope):
 
 
 def dashboard(db: Session, mode: str, d: date, today: date, scope: str = "all") -> dict:
-    """scope: all | regular (الشغل العادي) | special (الفواتير الخاصة). التكاليف الثابتة بتتحسب للعادي/الكل بس."""
-    a, b = period(mode, d)
-    inv = (Invoice.day >= a, Invoice.day < b, *_inv_scope(scope))
-    gross, ret_d = _s(db, Invoice.gross_c, *inv), _s(db, Invoice.ret_deduct_c, *inv)
-    gp, gifts_cost = _s(db, Invoice.profit_c, *inv), _s(db, Invoice.gift_cost_c, *inv)
-    cogs, collected = _s(db, Invoice.cogs_c, *inv), _s(db, Invoice.paid_c, *inv)
-    days = max(0, (min(b, today + timedelta(days=1)) - a).days)
-    fixed_m = _s(db, FixedCost.monthly_c) if scope != "special" else 0
-    fixed = fixed_for_days(fixed_m, days)
-    exp_scope = () if scope == "all" else (Expense.scope == scope,)
-    var_rows = db.execute(select(Expense.category, func.sum(Expense.amount_c)).where(Expense.kind == "variable", Expense.day >= a, Expense.day < b, *exp_scope).group_by(Expense.category)).all()
-    variable = sum(int(v) for _, v in var_rows)
-    # الديون: الشهر الحالي غير المحصّل مقابل المرحّل
-    m_a, m_b = period("month", today)
-    new_in_month = _s(db, Invoice.unpaid_c, Invoice.day >= m_a, Invoice.day < m_b)
-    collected_old = _s(db, Invoice.paid_to_old_c, Invoice.day >= m_a, Invoice.day < m_b) + _s(db, Collection.amount_c, Collection.day >= m_a, Collection.day < m_b)
-    total_debt = _s(db, Customer.debt_c)
-    return {
-        "period": {"mode": mode, "from": str(a), "to": str(b)},
-        "sales_net_c": gross - ret_d, "gross_c": gross, "collected_c": collected,
-        "purchases_c": _s(db, Purchase.total_c, Purchase.day >= a, Purchase.day < b, *({"regular": (Purchase.kind == "regular",), "special": (Purchase.kind == "special",)}.get(scope, ()))),
-        "scope": scope,
-        "returns_c": ret_d + _s(db, Invoice.ret_replace_c, *inv), "gifts_c": _s(db, Invoice.gift_value_c, *inv),
-        "cogs_c": cogs, "gifts_cost_c": gifts_cost, "gross_profit_c": gp,
-        "costs": {"fixed_c": fixed, "variable_c": variable, "total_c": fixed + variable, "variable_by_category": {k: int(v) for k, v in var_rows}},
-        "net_profit_c": gp - fixed - variable,
-        "debts": split_debts(total_debt, new_in_month, collected_old),
-        "suppliers_owed_c": _s(db, Supplier.balance_c),
-        "invoice_count": int(db.scalar(select(func.count(Invoice.id)).where(*inv)) or 0),
-    }
+    """scope: all | regular (الشغل العادي) | special (الفواتير الخاصة)."""
+    return cards.dashboard(db, mode, d, today, scope)
 
 
 def special_summary(db: Session, mode: str, d: date) -> dict:

@@ -8,8 +8,8 @@ from .config import settings, require_secret
 from .db import get_db
 
 _bearer = HTTPBearer(auto_error=False)
-ROLES = ("admin", "rep", "sales", "buy", "acc")
-ROLE_LABELS = {"admin": settings.org_admin_label, "rep": "مندوب", "sales": "إدارة المبيعات", "buy": "إدارة المشتريات", "acc": "المحاسب"}
+ROLES = ("admin", "rep", "sales", "buy", "acc", "driver")
+ROLE_LABELS = {"admin": settings.org_admin_label, "rep": "مندوب", "sales": "إدارة المبيعات", "buy": "إدارة المشتريات", "acc": "المحاسب", "driver": "سواق"}
 
 
 def hash_password(pw: str) -> str:

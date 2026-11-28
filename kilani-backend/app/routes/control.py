@@ -9,8 +9,8 @@ from ..db import get_db
 from ..models import (Account, Anomaly, Approval, ChatMessage, Customer, DivisionDay, Expense, Handover, Invoice, JournalEntry,
                       JournalLine, Purchase, StaffLocation, User)
 from ..schemas import (CloseIn, ChatIn, DecisionIn, ExpenseIn, HandoverIn, PingIn, StampIn, TrackingIn)
-from ..security import current_user, require
-from ..services import accounting_rules as acc, anomaly_rules, audit, closing, ledger, reports
+from ..security import ROLE_LABELS, current_user, require
+from ..services import accounting_rules as acc, anomaly_rules, audit, cards, closing, ledger, reports
 from ..services.pure_extras import tracking_state
 from ..util import CAIRO, month_bounds, now_utc, today_cairo
 
@@ -43,7 +43,7 @@ def list_expenses(month: str = Query(pattern=r"^\d{4}-\d{2}$"), scope: str = "al
     if scope in ("regular", "special"):
         q = q.where(Expense.scope == scope)
     return [{"id": e.id, "day": str(e.day), "kind": e.kind, "category": e.category, "amount_c": e.amount_c, "note": e.note,
-             "scope": e.scope, "invoice_id": e.invoice_id} for e in db.scalars(q)]
+             "scope": e.scope, "invoice_id": e.invoice_id, "driver_id": e.driver_id} for e in db.scalars(q)]
 
 
 @router.get("/handovers", tags=["treasury"])
@@ -166,6 +166,17 @@ def dashboard(mode: str = Query("month", pattern="^(day|month|year)$"), day: dat
     return reports.dashboard(db, mode, day or t, t, scope)
 
 
+@router.get("/reports/card/{card}", tags=["reports"])
+def card_detail(card: str, mode: str = Query("month", pattern="^(day|month|year)$"), day: date | None = None,
+                scope: str = Query("all", pattern="^(all|regular|special)$"), db: Session = Depends(get_db),
+                u: User = Depends(require("acc", "sales", "buy"))):
+    """شاشة تفاصيل الكارت: الرقم + اتحسب ازاي + اللي ورا الرقم. بتطلع من نفس حساب الكارت بالظبط."""
+    if card not in cards.KEYS:
+        raise HTTPException(404, "كارت غير معروف")
+    t = today_cairo()
+    return cards.detail(db, card, mode, day or t, t, scope)
+
+
 @router.get("/reports/special", tags=["reports"])
 def special_report(mode: str = Query("month", pattern="^(day|month|year)$"), day: date | None = None, db: Session = Depends(get_db),
                    u: User = Depends(require("acc", "sales", "buy"))):
@@ -263,9 +274,14 @@ def tracking_ping(d: PingIn, db: Session = Depends(get_db), u: User = Depends(cu
 @router.get("/tracking/staff", tags=["tracking"])
 def tracking_staff(db: Session = Depends(get_db), u: User = Depends(require("sales", "acc", "buy"))):
     now = now_utc()
-    return [{"user_id": s.id, "name": s.name, "role": s.role, "lat": s.last_lat, "lng": s.last_lng,
-             **tracking_state(s.tracking_on, s.last_seen_at, now, settings.tracking_lost_after_min)}
-            for s in db.scalars(select(User).where(User.role.in_(("rep", "buy", "sales", "acc")), User.active.is_(True)))]
+    out = []
+    for s in db.scalars(select(User).where(User.role.in_(("rep", "buy", "sales", "acc", "driver")), User.active.is_(True)).order_by(User.role, User.id)):
+        if s.pass_hash is None:        # الكود اتولّد بس الموظف لسه ما فعّلش التطبيق
+            st = {"state": "not_activated", "text": "لسه ما فعّلش التطبيق", "minutes": None}
+        else:
+            st = tracking_state(s.tracking_on, s.last_seen_at, now, settings.tracking_lost_after_min)
+        out.append({"user_id": s.id, "name": s.name, "role": s.role, "role_label": ROLE_LABELS[s.role], "lat": s.last_lat, "lng": s.last_lng, **st})
+    return out
 
 
 @router.get("/tracking/heat", tags=["tracking"])
