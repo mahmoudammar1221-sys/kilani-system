@@ -10,8 +10,8 @@ const CATS = ['بنزين', 'صيانة عربيات', 'سلف', 'تالف', 'ت
 
 export default function Accounting() {
   const [tab, setTab] = useState('cash')
-  return (<div className="p-3 pb-24"><div className="mb-3 overflow-x-auto"><Seg value={tab} onChange={setTab} options={[['cash', 'الخزينة والمصروفات'], ['special', 'تكاليف خاصة'], ['tb', 'ميزان المراجعة'], ['jr', 'اليومية'], ['an', 'تنبيهات التلاعب'], ['dd', 'ختم المبيعات'], ['db', 'ختم المشتريات']]} /></div>
-    {tab === 'cash' && <Treasury />}{tab === 'special' && <SpecialCosts />}{tab === 'tb' && <TB />}{tab === 'jr' && <Journal />}{tab === 'an' && <Anomalies />}{tab === 'dd' && <Days division="sales" />}{tab === 'db' && <Days division="buy" />}</div>)
+  return (<div className="p-3 pb-24"><div className="mb-3 overflow-x-auto"><Seg value={tab} onChange={setTab} options={[['cash', 'الخزينة والمصروفات'], ['fixed', 'المصاريف الثابتة'], ['special', 'تكاليف خاصة'], ['tb', 'ميزان المراجعة'], ['jr', 'اليومية'], ['an', 'تنبيهات التلاعب'], ['dd', 'ختم المبيعات'], ['db', 'ختم المشتريات']]} /></div>
+    {tab === 'cash' && <Treasury />}{tab === 'fixed' && <Fixed />}{tab === 'special' && <SpecialCosts />}{tab === 'tb' && <TB />}{tab === 'jr' && <Journal />}{tab === 'an' && <Anomalies />}{tab === 'dd' && <Days division="sales" />}{tab === 'db' && <Days division="buy" />}</div>)
 }
 
 function Treasury() {
@@ -70,4 +70,26 @@ function Anomalies() {
     {(a.data || []).map((x) => <Card key={x.id} className="p-3 flex items-center justify-between gap-2"><div><Chip tone={x.severity === 'high' ? 'bad' : x.severity === 'mid' ? 'warn' : 'mute'}>{x.rule}</Chip><div className="text-sm mt-1">{x.text}</div></div>
       <div className="flex gap-1 shrink-0"><Btn kind="ghost" className="!py-1 !px-2" onClick={() => set(x.id, 'explained')}>له تفسير</Btn><Btn kind="bad" className="!py-1 !px-2" onClick={() => set(x.id, 'confirmed')}>مؤكد</Btn></div></Card>)}
     {!a.data?.length && <p className="text-mute text-sm">مفيش تنبيهات مفتوحة.</p>}</div>)
+}
+
+// المصاريف الثابتة الشهرية: الحسابات بتحدد القيمة، والإدارة بتشوفها في كارت التكاليف (موزّعة على أيام الشهر الفعلية)
+function Fixed() {
+  const { say } = useApp()
+  const f = useGet('/fixed-costs')
+  const [name, setName] = useState(''), [amt, setAmt] = useState('')
+  const save = async (n, a) => { const c = parseEgp(a); if (c == null || c < 0) return say('اكتب المبلغ بالأرقام', 'bad'); try { await api('/fixed-costs', { method: 'PUT', body: { name: n, monthly_c: c } }); say('اتحفظ'); setName(''); setAmt(''); f.reload() } catch (e) { say(e.message, 'bad') } }
+  const del = async (n) => { if (!confirm(`تمسح بند «${n}»؟`)) return; try { await api('/fixed-costs/' + encodeURIComponent(n), { method: 'DELETE' }); f.reload() } catch (e) { say(e.message, 'bad') } }
+  return (<div className="space-y-3">
+    <Card className="p-3 text-sm text-mute">البنود دي بتتوزّع على أيام الشهر الفعلية وبتدخل في كارت «التكاليف» والربح عند الإدارة. الفلوس الفعلية اللي اتدفعت سجّلها من «الخزينة والمصروفات».</Card>
+    <Stat label="إجمالي الثابت الشهري" value={egp(f.data?.total_c || 0)} />
+    <div className="space-y-2">{(f.data?.items || []).map((i) => <FixedRow key={i.name + i.monthly_c} i={i} onSave={save} onDel={del} />)}
+      {f.data && !f.data.items.length && <p className="text-mute text-sm">مفيش بنود. ضيف أول بند تحت (إيجار، مرتبات، كهرباء...).</p>}</div>
+    <Card className="p-3"><b className="block mb-2">بند جديد</b><Field label="الاسم" value={name} onChange={(e) => setName(e.target.value)} placeholder="مثال: إيجار" /><Field label="المبلغ الشهري (جنيه)" inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} />
+      <Btn className="w-full" disabled={name.trim().length < 2 || !amt} onClick={() => save(name.trim(), amt)}>إضافة</Btn></Card></div>)
+}
+function FixedRow({ i, onSave, onDel }) {
+  const [v, setV] = useState(String(i.monthly_c / 100))
+  return <Card className="p-3 flex items-center gap-2"><div className="flex-1 font-bold">{i.name}</div>
+    <input value={v} onChange={(e) => setV(e.target.value)} onBlur={() => parseEgp(v) !== i.monthly_c && onSave(i.name, v)} inputMode="decimal" className="w-28 rounded-xl bg-card2 border border-line px-2 py-2 text-center outline-none focus:border-brand" />
+    <span className="text-mute text-sm">ج/شهر</span><button onClick={() => onDel(i.name)} className="text-bad text-xl px-1">×</button></Card>
 }
