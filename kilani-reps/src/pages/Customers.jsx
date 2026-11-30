@@ -11,17 +11,18 @@ export default function Customers({ onOpen }) {
   const list = useMemo(() => customers.filter((c) => !q || c.name.includes(q)), [customers, q])
   return (
     <div className="p-3 pb-24">
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="🔍 دوّر على محل" className="w-full rounded-xl bg-card2 border border-line px-4 py-3 mb-3 outline-none focus:border-brand" />
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="🔍 دوّر على محل" className="w-full rounded-2xl bg-card2 border border-line px-4 py-4 text-lg mb-3 outline-none focus:border-brand" />
       <div className="grid grid-cols-2 gap-2">
         {list.map((c) => (
           <button key={c.id} onClick={() => onOpen(c)} className="text-right bg-card border border-line rounded-2xl p-3 active:scale-[.98]">
             <div className="flex items-center gap-2"><Store c={c} /><div className="min-w-0"><div className="font-bold truncate">{c.name}</div>
               {c.status === 'pending' && <Chip tone="warn">بانتظار الاعتماد</Chip>}</div></div>
             <div className="mt-2 flex gap-1 flex-wrap">{c.debt_c > 0 && <Chip tone="bad">دين {egp(c.debt_c)}</Chip>}{c.credit_c > 0 && <Chip tone="ok">رصيد {egp(c.credit_c)}</Chip>}</div>
+            {c.lat != null && <span role="button" onClick={(e) => { e.stopPropagation(); window.open(`https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lng}&travelmode=driving`, '_blank') }} className="mt-2 block text-center rounded-xl bg-brand/15 text-brand font-bold py-2.5 text-base">🧭 وصلني</span>}
           </button>))}
       </div>
       {!list.length && <p className="text-center text-mute mt-10">مفيش عملاء. اضغط + وضيف أول محل.</p>}
-      <button onClick={() => setAdd(true)} aria-label="إضافة عميل" className="fixed bottom-20 left-4 w-14 h-14 rounded-full bg-brand text-brand-ink text-3xl font-bold shadow-xl safe-b">+</button>
+      <button onClick={() => setAdd(true)} aria-label="إضافة عميل" className="fixed bottom-24 left-4 w-16 h-16 rounded-full bg-brand text-brand-ink text-3xl font-bold shadow-xl safe-b">+</button>
       <AddCustomer open={add} onClose={() => setAdd(false)} onDone={(c) => { setCustomers((x) => [...x, c]); say('اتبعت للإدارة للاعتماد'); setAdd(false) }} />
     </div>
   )

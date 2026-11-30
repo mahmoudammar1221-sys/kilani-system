@@ -7,7 +7,7 @@ export const Store = ({ c, size = 44 }) => {
 }
 export const Btn = ({ kind = 'brand', className = '', ...p }) => {
   const k = { brand: 'bg-brand text-brand-ink', ghost: 'bg-card2 text-ink border border-line', ok: 'bg-ok text-white', bad: 'bg-bad text-white' }[kind]
-  return <button {...p} className={`rounded-xl px-4 py-3 font-bold active:scale-[.98] transition disabled:opacity-40 ${k} ${className}`} />
+  return <button {...p} className={`rounded-2xl px-5 py-4 text-lg font-bold active:scale-[.98] transition disabled:opacity-40 ${k} ${className}`} />
 }
 export const Card = ({ className = '', ...p }) => <div {...p} className={`bg-card border border-line rounded-2xl ${className}`} />
 export const Chip = ({ tone = 'mute', children, className = '' }) => {

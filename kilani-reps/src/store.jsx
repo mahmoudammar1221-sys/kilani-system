@@ -3,6 +3,7 @@ import { api, hasToken, setToken, ApiError } from './lib/api.js'
 import { queued, flush } from './lib/queue.js'
 import { getFix } from './lib/geo.js'
 import { norm } from './lib/voice.js'
+import { cairoToday } from './lib/geo.js'
 
 const Ctx = createContext(null)
 export const useApp = () => useContext(Ctx)
@@ -29,6 +30,7 @@ export function StoreProvider({ children }) {
   const [lists, setLists] = useState(fromCache('kl_lists') || [])
   const [customers, setCustomers] = useState(fromCache('kl_customers') || [])
   const [stock, setStock] = useState(fromCache('kl_stock') || {})
+  const [today, setToday] = useState(fromCache('kl_today') || { sold_c: 0, cash_c: 0, count: 0, invoices: [] })
   const [pending, setPending] = useState(queued().length)
   const [online, setOnline] = useState(navigator.onLine)
   const [toast, setToast] = useState(null)
@@ -42,6 +44,12 @@ export function StoreProvider({ children }) {
       setMe(m); setProducts(withKeys(p)); setLists(l); setCustomers(c); setStock(s)
       cache('kl_me', m); cache('kl_products', p); cache('kl_lists', l); cache('kl_customers', c); cache('kl_stock', s)
       setOnline(true)
+      try { // ملخص النهارده: اللي باعه + الفلوس اللي المفروض في جيبه + فواتيره
+        const [inv, pv] = await Promise.all([api('/invoices', { query: { day: cairoToday() } }), api('/rep/close/preview').catch(() => null)])
+        const mine = inv.filter((i) => i.kind === 'sales')
+        const t = { invoices: mine, count: mine.length, sold_c: mine.reduce((a, i) => a + i.due_c, 0), cash_c: pv?.cash_expected_c ?? mine.reduce((a, i) => a + i.paid_c, 0), closed: !!pv?.already_closed }
+        setToday(t); cache('kl_today', t)
+      } catch {}
     } catch (e) { if (e instanceof ApiError && e.status === 0) setOnline(false) }
   }, [])
 
@@ -70,9 +78,9 @@ export function StoreProvider({ children }) {
     ping(); const iv = setInterval(ping, 60000); return () => clearInterval(iv)
   }, [me?.tracking_on])
 
-  const logout = useCallback(() => { setToken(null); setMe(null); ['kl_me', 'kl_products', 'kl_lists', 'kl_customers', 'kl_stock'].forEach((k) => { try { localStorage.removeItem(k) } catch {} }) }, [])
+  const logout = useCallback(() => { setToken(null); setMe(null); ['kl_me', 'kl_products', 'kl_lists', 'kl_customers', 'kl_stock', 'kl_today'].forEach((k) => { try { localStorage.removeItem(k) } catch {} }) }, [])
   const onLogin = useCallback(async () => { await load() }, [load])
-  const v = useMemo(() => ({ me, setMe, products, lists, customers, setCustomers, stock, pending, online, toast, say, load, sync, logout, onLogin, setPending }),
-    [me, products, lists, customers, stock, pending, online, toast, say, load, sync, logout, onLogin])
+  const v = useMemo(() => ({ me, setMe, products, lists, customers, setCustomers, stock, today, pending, online, toast, say, load, sync, logout, onLogin, setPending }),
+    [me, products, lists, customers, stock, today, pending, online, toast, say, load, sync, logout, onLogin])
   return <Ctx.Provider value={v}>{children}</Ctx.Provider>
 }
