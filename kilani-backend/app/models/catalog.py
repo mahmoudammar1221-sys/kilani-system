@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Float, JSON, CheckConstraint, UniqueConstraint, true
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Float, JSON, CheckConstraint, UniqueConstraint, false, true
 from sqlalchemy.orm import Mapped, mapped_column
 from .base import Base, Money, ts_col
 
@@ -72,7 +72,9 @@ class Region(Base):
     __tablename__ = "regions"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(80))
-    rep_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), unique=True)   # مندوب واحد بس لكل منطقة
+    rep_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), unique=True)   # مندوب واحد ثابت لكل منطقة
+    extra_rep_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), unique=True)   # مندوب إضافي (بيشتغل بس لما يكون ON)
+    extra_rep_on: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = ts_col()
 

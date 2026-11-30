@@ -1,6 +1,6 @@
 """المناطق: كل منطقة ليها مندوب ثابت (واحد بس) وأصناف بأسعار بيع خاصة بيها. سعر الشراء واحد على الصنف نفسه."""
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import Customer, Product, Region, RegionProduct, User
@@ -18,6 +18,29 @@ def _get(db: Session, rid: int) -> Region:
     return r
 
 
+def _taken(db: Session, rep_id: int, except_region_id: int) -> Region | None:
+    """منطقة تانية شغالة المندوب ده عليها (ثابت أو إضافي)."""
+    return db.scalar(select(Region).where(Region.active.is_(True), Region.id != except_region_id,
+                                          or_(Region.rep_id == rep_id, Region.extra_rep_id == rep_id)))
+
+
+def _set_extra(db: Session, region: Region, rep_id: int | None) -> None:
+    """المندوب الإضافي: بيشتغل على نفس أصناف وأسعار وعملاء المنطقة بس لما الزرار يكون ON (بعربيته ومخزونه هو)."""
+    if rep_id is not None:
+        rep = db.get(User, rep_id)
+        if not rep or rep.role != "rep" or not rep.active:
+            raise HTTPException(422, "لازم تختار مندوب شغّال")
+        if rep_id == region.rep_id:
+            raise HTTPException(409, "ده المندوب الثابت للمنطقة — اختار مندوب تاني")
+        other = _taken(db, rep_id, region.id)
+        if other:
+            raise HTTPException(409, f"المندوب ده على منطقة «{other.name}» — شيله منها الأول")
+    region.extra_rep_id = rep_id
+    if rep_id is None:
+        region.extra_rep_on = False
+    db.flush()
+
+
 def _set_rep(db: Session, region: Region, rep_id: int | None) -> int:
     """بيربط مندوب بالمنطقة (مندوب واحد لكل منطقة، ومنطقة واحدة لكل مندوب). بيرجّع عدد العملاء اللي اتنقلوا للمندوب الجديد."""
     moved = 0
@@ -25,7 +48,9 @@ def _set_rep(db: Session, region: Region, rep_id: int | None) -> int:
         rep = db.get(User, rep_id)
         if not rep or rep.role != "rep" or not rep.active:
             raise HTTPException(422, "لازم تختار مندوب شغّال")
-        other = db.scalar(select(Region).where(Region.rep_id == rep_id, Region.active.is_(True), Region.id != region.id))
+        if region.extra_rep_id == rep_id:
+            raise HTTPException(409, "المندوب ده هو المندوب الإضافي في نفس المنطقة — شيله منه الأول")
+        other = _taken(db, rep_id, region.id)
         if other:
             raise HTTPException(409, f"المندوب ده على منطقة «{other.name}» — شيله منها الأول")
     old = region.rep_id
@@ -43,6 +68,7 @@ def list_regions(db: Session = Depends(get_db), u: User = Depends(require())):
     names = {x.id: x.name for x in db.scalars(select(User).where(User.role == "rep"))}
     cust_n = dict(db.execute(select(Customer.rep_id, func.count()).where(Customer.status != "rejected").group_by(Customer.rep_id)).all())
     return [{"id": r.id, "name": r.name, "active": r.active, "rep_id": r.rep_id, "rep_name": names.get(r.rep_id),
+             "extra_rep_id": r.extra_rep_id, "extra_rep_name": names.get(r.extra_rep_id), "extra_rep_on": r.extra_rep_on,
              "products_count": int(prod_n.get(r.id, 0)), "customers_count": int(cust_n.get(r.rep_id, 0)) if r.rep_id else 0}
             for r in db.scalars(select(Region).order_by(Region.active.desc(), Region.id))]
 
@@ -67,10 +93,16 @@ def update_region(rid: int, d: RegionPatch, db: Session = Depends(get_db), u: Us
         r.name = d.name
     if "rep_id" in d.model_fields_set:
         moved = _set_rep(db, r, d.rep_id)
+    if "extra_rep_id" in d.model_fields_set:
+        _set_extra(db, r, d.extra_rep_id)
+    if d.extra_rep_on is not None:
+        if d.extra_rep_on and r.extra_rep_id is None:
+            raise HTTPException(422, "اختار المندوب الإضافي الأول")
+        r.extra_rep_on = d.extra_rep_on
     if d.active is not None:
         r.active = d.active
         if not d.active:
-            r.rep_id = None
+            r.rep_id, r.extra_rep_id, r.extra_rep_on = None, None, False
     db.flush()
     audit.log(db, u, "region.update", "region", rid, **d.model_dump(exclude_unset=True))
     return {"ok": True, "customers_moved": moved}
@@ -80,7 +112,7 @@ def update_region(rid: int, d: RegionPatch, db: Session = Depends(get_db), u: Us
 def delete_region(rid: int, db: Session = Depends(get_db), u: User = Depends(require())):
     """بيوقف المنطقة (مش بيمسحها، عشان تاريخ الفواتير)، والمندوب بيتحرّر."""
     r = _get(db, rid)
-    r.active, r.rep_id = False, None
+    r.active, r.rep_id, r.extra_rep_id, r.extra_rep_on = False, None, None, False
     audit.log(db, u, "region.deactivate", "region", rid)
     return {"ok": True}
 
@@ -89,9 +121,11 @@ def delete_region(rid: int, db: Session = Depends(get_db), u: User = Depends(req
 def region_detail(rid: int, db: Session = Depends(get_db), u: User = Depends(require())):
     r = _get(db, rid)
     rep = db.get(User, r.rep_id) if r.rep_id else None
+    extra = db.get(User, r.extra_rep_id) if r.extra_rep_id else None
     rows = db.execute(select(RegionProduct, Product).join(Product, Product.id == RegionProduct.product_id)
                       .where(RegionProduct.region_id == rid).order_by(Product.category_id, Product.id)).all()
     return {"id": r.id, "name": r.name, "active": r.active, "rep_id": r.rep_id, "rep_name": rep.name if rep else None,
+            "extra_rep_id": r.extra_rep_id, "extra_rep_name": extra.name if extra else None, "extra_rep_on": r.extra_rep_on,
             "products": [{"product_id": p.id, "name": p.name, "unit_type": p.unit_type, "active": p.active, "cost_c": p.cost_c,
                           "default_price_c": p.price_c, "price_c": rp.price_c, "margin_c": rp.price_c - p.cost_c,
                           "below_cost": rp.price_c < p.cost_c} for rp, p in rows]}

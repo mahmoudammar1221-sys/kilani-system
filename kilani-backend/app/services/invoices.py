@@ -62,10 +62,12 @@ def create_or_edit(db: Session, user: User, d: InvoiceIn, invoice_id: int | None
     if rep_id and db.scalar(select(RepDayClose.id).where(RepDayClose.rep_id == rep_id, RepDayClose.day == day)):
         _err(409, "اليوم اتقفل — مفيش فواتير أو تعديل بعد القفل")
 
+    if user.role == "rep" and not catalog.region_of_rep(db, user.id) and catalog.extra_is_off(db, user.id):
+        _err(422, "المندوب الإضافي متوقف (OFF) دلوقتي — كلّم الإدارة")
     cust = db.scalar(select(Customer).where(Customer.id == d.customer_id).with_for_update())
     if not cust or cust.status == "rejected":
         _err(404, "العميل غير موجود")
-    if user.role == "rep" and cust.rep_id != user.id:
+    if user.role == "rep" and cust.rep_id not in catalog.region_rep_ids(db, user.id):
         _err(403, "العميل ده مش على خطك")
 
     inv = None
@@ -94,7 +96,8 @@ def create_or_edit(db: Session, user: User, d: InvoiceIn, invoice_id: int | None
     else:             # فاتورة المندوب: سعر منطقته، والصنف لازم يكون في قايمة المنطقة
         reg = catalog.region_of_rep(db, rep_id)
         if not reg:
-            _err(422, "المندوب ده مش متربط بمنطقة — كلّم الإدارة")
+            _err(422, "المندوب الإضافي متوقف (OFF) دلوقتي — كلّم الإدارة" if catalog.extra_is_off(db, rep_id)
+                 else "المندوب ده مش متربط بمنطقة — كلّم الإدارة")
         rp = catalog.region_prices(db, reg.id)
         for pid, p in prods.items():
             if pid not in rp or not p.visible_reps:
