@@ -3,13 +3,18 @@ let token = null
 try { token = localStorage.getItem('kl_admin_token') } catch {}
 export const setToken = (t) => { token = t; try { t ? localStorage.setItem('kl_admin_token', t) : localStorage.removeItem('kl_admin_token') } catch {} }
 export const hasToken = () => !!token
+// توكن الربح (10 دقايق، في الذاكرة بس — مش بيتخزّن)
+let ptok = null, pexp = 0
+export const setProfitToken = (t, ttl = 600) => { ptok = t; pexp = t ? Date.now() + ttl * 1000 : 0 }
+export const profitOpen = () => !!ptok && Date.now() < pexp
+const ph = () => (profitOpen() ? { 'X-Profit-Token': ptok } : {})
 export class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status } }
 
 export async function api(path, { method = 'GET', body, query } = {}) {
   const qs = query ? '?' + new URLSearchParams(Object.entries(query).filter(([, v]) => v != null)) : ''
   let r
   try {
-    r = await fetch(`${BASE}/api${path}${qs}`, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined })
+    r = await fetch(`${BASE}/api${path}${qs}`, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...ph() }, body: body ? JSON.stringify(body) : undefined })
   } catch { throw new ApiError(0, 'مفيش اتصال بالسيرفر — اضغط «فحص الاتصال» في شاشة الدخول') }
   if (r.status === 401) { setToken(null); globalThis.dispatchEvent?.(new Event('kl-logout')) }
   const j = await r.json().catch(() => null)
@@ -24,7 +29,7 @@ export const deviceId = () => { try { let d = localStorage.getItem('kl_admin_dev
 // تحميل ملف (Excel) مع التوكن
 export async function download(path, query, filename) {
   const qs = query ? '?' + new URLSearchParams(query) : ''
-  const r = await fetch(`${BASE}/api${path}${qs}`, { headers: { Authorization: 'Bearer ' + token } })
+  const r = await fetch(`${BASE}/api${path}${qs}`, { headers: { Authorization: 'Bearer ' + token, ...ph() } })
   if (!r.ok) { const j = await r.json().catch(() => null); throw new ApiError(r.status, typeof j?.detail === 'string' ? j.detail : 'فشل التصدير') }
   const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000)
 }

@@ -1,8 +1,8 @@
 import React, { useState } from 'react'
 import { useGet, todayStr } from '../lib/hooks.js'
-import { api } from '../lib/api.js'
+import { api, profitOpen, setProfitToken } from '../lib/api.js'
 import { egp } from '../lib/money.js'
-import { Btn, Card, Chip, Seg, Sheet, Table } from '../ui.jsx'
+import { Btn, Card, Chip, Field, Seg, Sheet, Table } from '../ui.jsx'
 import { useApp } from '../store.jsx'
 
 const ICON = { purchases: '🛒', sales: '🧾', costs: '💸', profit: '📈', collected: '💵', credit: '⏳', returns: '↩️', returned: '🚚', gifts: '🎁' }
@@ -71,11 +71,31 @@ function Setup({ go }) {
           {!done && <Btn kind="ghost" className="!px-3 !py-1.5 text-sm" onClick={() => go(tab)}>{name}</Btn>}</div>))}</div></Card>)
 }
 
+// فتح كارت الربح بالباسورد
+function Unlock({ open, onClose, onDone }) {
+  const { say } = useApp()
+  const [pw, setPw] = useState(''), [busy, setBusy] = useState(false)
+  const go = async (e) => {
+    e.preventDefault(); setBusy(true)
+    try { const r = await api('/profit/unlock', { method: 'POST', body: { password: pw } }); setProfitToken(r.token, r.expires_in); setPw(''); say('اتفتح لمدة 10 دقايق'); onDone() }
+    catch (err) { say(err.message, 'bad') } finally { setBusy(false) }
+  }
+  return (
+    <Sheet open={open} onClose={onClose} title="🔒 الربح">
+      <form onSubmit={go} className="pb-6">
+        <p className="text-sm text-mute mb-3">الرقم ده محمي. اكتب باسورد الربح عشان يظهر.</p>
+        <Field label="باسورد الربح" type="password" autoFocus autoComplete="off" value={pw} onChange={(e) => setPw(e.target.value)} />
+        <Btn className="w-full" disabled={!pw || busy}>فتح</Btn></form>
+    </Sheet>)
+}
+
 export default function Home({ go }) {
-  const [mode, setMode] = useState('month'), [scope, setScope] = useState('all'), [day, setDay] = useState(todayStr()), [open, setOpen] = useState(null), [alt, setAlt] = useState(false)
+  const [mode, setMode] = useState('month'), [scope, setScope] = useState('all'), [day, setDay] = useState(todayStr()), [open, setOpen] = useState(null), [alt, setAlt] = useState(false), [ul, setUl] = useState(false)
   const q = { mode, day, scope }
   const d = useGet('/reports/dashboard', q), sp = useGet('/reports/special', { mode, day }, scope !== 'regular')
   const D = d.data
+  const reloadAll = () => { d.reload(); sp.reload() }
+  const lockAgain = () => { setProfitToken(null); reloadAll() }
   return (
     <div className="p-3 space-y-4 pb-24">
       <div className="sticky top-0 z-10 -mx-3 px-3 py-2 bg-bg/95 backdrop-blur flex flex-wrap gap-2 items-center">
@@ -88,11 +108,17 @@ export default function Home({ go }) {
       {D && <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">{D.cards.map((c) => {
         const isGift = c.key === 'gifts', big = isGift && alt ? c.alt_value_c : c.value_c
         const tone = c.key === 'profit' ? (c.value_c >= 0 ? 'text-ok' : 'text-bad') : ''
+        if (c.key === 'profit' && c.locked) return (
+          <Card key={c.key} className="p-3 text-right cursor-pointer active:scale-[.99] border-brand" onClick={() => setUl(true)}>
+            <div className="flex items-center justify-between"><div className="font-bold">{ICON.profit} {c.title}</div><span className="text-mute text-xs">🔒 مقفول</span></div>
+            <div className="text-2xl font-extrabold mt-1 text-mute">••••••</div>
+            <div className="mt-1 text-[11px] text-mute">اضغط وادخل الباسورد</div></Card>)
         return (
           <Card key={c.key} className={`p-3 text-right cursor-pointer active:scale-[.99] ${c.key === 'profit' ? 'border-brand' : ''}`} onClick={() => setOpen(c.key)}>
             <div className="flex items-center justify-between"><div className="font-bold">{ICON[c.key]} {c.title}</div><span className="text-mute text-xs">تفاصيل ‹</span></div>
             <div className={`text-2xl font-extrabold mt-1 ${tone}`}>{egp(big)}</div>
             {isGift && <button onClick={(e) => { e.stopPropagation(); setAlt(!alt) }} className="text-[11px] text-brand underline">{alt ? c.alt_label : c.value_label} — اضغط للتبديل</button>}
+            {c.key === 'profit' && profitOpen() && <button onClick={(e) => { e.stopPropagation(); lockAgain() }} className="text-[11px] text-brand underline">🔒 اقفله دلوقتي</button>}
             <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-mute">{c.sub.map((s) => <span key={s.label}>{s.label}: {s.kind === 'count' ? s.value : egp(s.value)}</span>)}</div>
           </Card>)
       })}</div>}
@@ -102,7 +128,8 @@ export default function Home({ go }) {
 
       {scope !== 'regular' && sp.data && <section><h2 className="font-extrabold text-lg mb-2">الفواتير الخاصة</h2>
         <Table head={['التاريخ', 'الفاتورة', 'العميل', 'البيع', 'ربح الفاتورة', 'تكاليفها', 'صافي ربحها']}
-          rows={sp.data.invoices.map((i) => [i.day, i.no, i.customer, egp(i.sale_c), egp(i.profit_c), egp(i.costs_c), <b className={i.net_profit_c >= 0 ? 'text-ok' : 'text-bad'}>{egp(i.net_profit_c)}</b>])} empty="مفيش فواتير خاصة في الفترة" /></section>}
+          rows={sp.data.invoices.map((i) => [i.day, i.no, i.customer, egp(i.sale_c), i.profit_c == null ? '🔒' : egp(i.profit_c), egp(i.costs_c), i.net_profit_c == null ? '🔒' : <b className={i.net_profit_c >= 0 ? 'text-ok' : 'text-bad'}>{egp(i.net_profit_c)}</b>])} empty="مفيش فواتير خاصة في الفترة" /></section>}
       <Detail k={open} q={q} onClose={() => setOpen(null)} />
+      <Unlock open={ul} onClose={() => setUl(false)} onDone={() => { setUl(false); reloadAll() }} />
     </div>)
 }

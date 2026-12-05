@@ -46,6 +46,12 @@ function Detail({ rid, onClose, onChange }) {
           <Select label="المندوب الثابت" value={D.rep_id ?? ''} onChange={(e) => patch({ rep_id: e.target.value ? Number(e.target.value) : null }, 'اتغيّر المندوب')}>
             <option value="">— بدون مندوب —</option>{reps.data?.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</Select></div>
         <p className="text-[11px] text-mute -mt-1 mb-3">مندوب واحد لكل منطقة. لو غيّرته، عملاء المنطقة بيروحوا للمندوب الجديد.</p>
+        <div className="flex gap-2 items-end">
+          <div className="flex-1"><Select label="مندوب إضافي (بديل / مساعد)" value={D.extra_rep_id ?? ''} onChange={(e) => patch({ extra_rep_id: e.target.value ? Number(e.target.value) : null }, e.target.value ? 'اتحدد المندوب الإضافي' : 'اتشال المندوب الإضافي')}>
+            <option value="">— مفيش —</option>{(reps.data || []).filter((x) => x.id !== D.rep_id).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</Select></div>
+          <button type="button" disabled={!D.extra_rep_id} onClick={() => patch({ extra_on: !D.extra_on }, D.extra_on ? 'اتقفل المندوب الإضافي' : 'اتفتح المندوب الإضافي')} aria-pressed={!!D.extra_on}
+            className={`mb-3 min-w-20 rounded-2xl px-4 py-3 font-extrabold border ${D.extra_on ? 'bg-ok text-white border-ok' : 'bg-card2 text-mute border-line'} disabled:opacity-40`}>{D.extra_on ? 'ON' : 'OFF'}</button></div>
+        <p className="text-[11px] text-mute -mt-1 mb-3">لما يبقى ON: المندوب الإضافي بيشوف أصناف وأسعار المنطقة وعملاءها ويقدر يفوتر ويحصّل. لما يبقى OFF بيفقد الوصول فورًا.</p>
         <div className="flex items-center justify-between mb-2"><h4 className="font-extrabold">أصناف المنطقة وأسعار بيعها ({D.products.length})</h4><Btn kind="ghost" className="!px-3 !py-1.5 text-sm" onClick={fill}>إضافة كل الأصناف</Btn></div>
         <Card className="divide-y divide-line">{D.products.map((p) => <PriceRow key={p.product_id + '_' + p.price_c} p={p} rid={rid} onDone={refresh} />)}
           {!D.products.length && <p className="p-4 text-center text-mute text-sm">المنطقة فاضية: المندوب مش هيشوف أي صنف. دوس «إضافة كل الأصناف» أو ضيف صنف صنف.</p>}</Card>
@@ -79,6 +85,7 @@ export default function Regions() {
         <Card key={r.id} className={`p-3 cursor-pointer ${r.active ? '' : 'opacity-50'}`} onClick={() => setOpen(r.id)}>
           <div className="flex items-center justify-between"><div className="font-extrabold">📍 {r.name}</div>{!r.active && <Chip tone="bad">موقوفة</Chip>}</div>
           <div className="mt-1 text-sm">{r.rep_name ? <>🧑‍💼 {r.rep_name}</> : <span className="text-warn">⚠ بدون مندوب</span>}</div>
+          {r.extra_rep_name && <div className="mt-1 text-sm text-mute">➕ {r.extra_rep_name} <Chip tone={r.extra_on ? 'ok' : 'bad'}>{r.extra_on ? 'ON' : 'OFF'}</Chip></div>}
           <div className="mt-2 flex gap-2"><Chip>{r.products_count} صنف</Chip><Chip>{r.customers_count} عميل</Chip></div></Card>))}</div>
       {!list.length && !rg.loading && <p className="text-center text-mute py-10">مفيش مناطق. دوس «＋ منطقة».</p>}
       {free.length > 0 && <Card className="p-3 text-sm">مناديب لسه مالهمش منطقة: {free.map((r) => <Chip key={r.id} tone="warn" className="ml-1">{r.name}</Chip>)}</Card>}

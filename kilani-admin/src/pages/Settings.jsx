@@ -65,6 +65,27 @@ function Audit() {
   return <div className="space-y-1 text-sm">{(au.data || []).map((a) => <div key={a.id} className="flex justify-between gap-2 border-b border-line py-1.5"><span>{who[a.user_id] || (a.user_id ? '#' + a.user_id : 'النظام')} — <b>{a.action}</b></span><span className="text-mute text-xs whitespace-nowrap" dir="ltr">{String(a.ts).slice(0, 16).replace('T', ' ')}</span></div>)}{au.err && <p className="text-bad">{au.err}</p>}</div>
 }
 
+const ROLE_AR = [['acc', 'المحاسب'], ['sales', 'إدارة المبيعات'], ['buy', 'إدارة المشتريات']]
+function ProfitLock() {
+  const { say } = useApp()
+  const st = useGet('/profit/status')
+  const [cur, setCur] = useState(''), [nw, setNw] = useState(''), [roles, setRoles] = useState(null)
+  const S = st.data, rs = roles ?? S?.roles ?? []
+  const save = async (e) => {
+    e.preventDefault()
+    try { await api('/profit/settings', { method: 'PUT', body: { new_password: nw || undefined, current_password: cur || undefined, roles: rs } }); say('اتحفظ'); setCur(''); setNw(''); setRoles(null); st.reload() } catch (err) { say(err.message, 'bad') }
+  }
+  if (!S) return <p className="text-mute text-sm">...</p>
+  return (
+    <form onSubmit={save}>
+      <p className="text-sm text-mute mb-3">كارت «الربح» بيفضل مقفول ومبيظهرش رقمه لحد ما حد يكتب باسورد الربح. الأدمن مسموح له دايمًا. {S.has_password ? '✔ فيه باسورد متحدد.' : '⚠ لسه مفيش باسورد — حدده الأول.'}</p>
+      {S.has_password && <Field label="الباسورد الحالي" type="password" autoComplete="off" value={cur} onChange={(e) => setCur(e.target.value)} />}
+      <Field label={S.has_password ? 'باسورد جديد (سيبه فاضي لو مش عايز تغيّره)' : 'باسورد الربح (4 على الأقل)'} type="password" autoComplete="off" value={nw} onChange={(e) => setNw(e.target.value)} />
+      <div className="text-xs text-mute font-bold mb-1">مين غير الأدمن يقدر يحاول يفتح الربح (لازم يعرف الباسورد برضه)؟</div>
+      <div className="flex flex-wrap gap-2 mb-3">{ROLE_AR.map(([k, t]) => { const on = rs.includes(k); return <button type="button" key={k} onClick={() => setRoles(on ? rs.filter((x) => x !== k) : [...rs, k])} className={`px-4 py-2 rounded-full border text-sm font-bold ${on ? 'bg-brand text-brand-ink border-brand' : 'border-line text-mute'}`}>{on ? '✔ ' : ''}{t}</button> })}</div>
+      <Btn className="w-full">حفظ</Btn></form>)
+}
+
 export default function Settings() {
   const { logout } = useApp()
   const [theme, setTheme] = useState(() => { try { return localStorage.getItem('kl_theme') || 'dark' } catch { return 'dark' } })
@@ -72,6 +93,7 @@ export default function Settings() {
   return (
     <div className="p-3 pb-24 space-y-3">
       <Section title="🔑 توليد كود تفعيل للموظفين" defaultOpen><Codes /></Section>
+      <Section title="🔒 حماية كارت الربح (باسورد وصلاحيات)"><ProfitLock /></Section>
       <Section title="👤 حسابي (الاسم وكلمة السر)"><Profile /></Section>
       <Section title="🌗 المظهر"><Btn kind="ghost" onClick={flip}>{theme === 'dark' ? 'حوّل للفاتح ☀️' : 'حوّل للداكن 🌙'}</Btn></Section>
       <Section title="🕵️ سجل المراقبة (آخر العمليات)"><Audit /></Section>
