@@ -67,14 +67,19 @@ def _xlsx(headers: list[str], rows: list[list], title: str) -> bytes:
     return out.getvalue()
 
 
-def export_sales(db: Session, a: date, b: date) -> bytes:
+def export_sales(db: Session, a: date, b: date, with_profit: bool = False) -> bytes:
     rows = db.execute(select(Invoice, Customer.name, User.name).join(Customer, Customer.id == Invoice.customer_id)
                       .join(User, User.id == Invoice.rep_id, isouter=True)
                       .where(Invoice.day >= a, Invoice.day < b).order_by(Invoice.created_at)).all()
-    return _xlsx(["رقم", "اليوم", "العميل", "المندوب", "الإجمالي", "مرتجع", "هدايا", "المطلوب", "المدفوع", "المتبقي", "الدين السابق", "المرحّل", "الربح", "اللوكيشن"],
-                 [[i.no, str(i.day), c, r or "—", i.gross_c / 100, i.ret_deduct_c / 100, i.gift_value_c / 100, i.due_c / 100, i.paid_c / 100,
-                   i.unpaid_c / 100, i.previous_debt_c / 100, i.carry_over_c / 100, i.profit_c / 100,
-                   "مطابق" if i.loc_ok else "مختلف" if i.loc_ok is False else "—"] for i, c, r in rows], "المبيعات")
+    head = ["رقم", "اليوم", "العميل", "المندوب", "الإجمالي", "مرتجع", "هدايا", "المطلوب", "المدفوع", "المتبقي", "الدين السابق", "المرحّل", "الربح", "اللوكيشن"]
+    data = [[i.no, str(i.day), c, r or "—", i.gross_c / 100, i.ret_deduct_c / 100, i.gift_value_c / 100, i.due_c / 100, i.paid_c / 100,
+             i.unpaid_c / 100, i.previous_debt_c / 100, i.carry_over_c / 100, i.profit_c / 100,
+             "مطابق" if i.loc_ok else "مختلف" if i.loc_ok is False else "—"] for i, c, r in rows]
+    if not with_profit:      # عمود الربح بيتشال لو الربح مقفول
+        k = head.index("الربح")
+        head = head[:k] + head[k + 1:]
+        data = [x[:k] + x[k + 1:] for x in data]
+    return _xlsx(head, data, "المبيعات")
 
 
 def export_purchases(db: Session, a: date, b: date) -> bytes:

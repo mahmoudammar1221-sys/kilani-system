@@ -156,3 +156,10 @@ class ChatMessage(Base):
     body: Mapped[str | None] = mapped_column(Text)
     voice_secs: Mapped[int | None]
     ts: Mapped[datetime] = ts_col()
+
+
+class AppSecret(Base):
+    """إعدادات حساسة (باسورد كارت الربح + الأدوار المسموح لها)."""
+    __tablename__ = "app_secrets"
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")

@@ -6,30 +6,23 @@ from ..models import Product, Region, RegionProduct, User
 
 
 def region_of_rep(db: Session, rep_id: int | None) -> Region | None:
-    """منطقة المندوب: لو هو المندوب الثابت، أو المندوب الإضافي والزرار ON."""
+    """منطقة المندوب (مندوب واحد لكل منطقة)."""
     if rep_id is None:
         return None
-    return db.scalar(select(Region).where(Region.active.is_(True), or_(
-        Region.rep_id == rep_id, and_(Region.extra_rep_id == rep_id, Region.extra_rep_on.is_(True)))))
+    reg = db.scalar(select(Region).where(Region.rep_id == rep_id, Region.active.is_(True)))
+    if reg:
+        return reg
+    # مندوب إضافي: بيشتغل على المنطقة بس لما الزرار يبقى ON
+    return db.scalar(select(Region).where(Region.extra_rep_id == rep_id, Region.extra_on.is_(True), Region.active.is_(True)))
 
 
-def region_rep_ids(db: Session, rep_id: int) -> list[int]:
-    """المناديب اللي شغالين دلوقتي على نفس منطقة المندوب ده (الثابت + الإضافي لو ON). المندوب من غير منطقة = نفسه بس."""
-    reg = region_of_rep(db, rep_id)
-    if not reg:
-        return [rep_id]
-    return [x for x in (reg.rep_id, reg.extra_rep_id if reg.extra_rep_on else None) if x is not None]
-
-
-def customer_owner(db: Session, rep_id: int) -> int:
-    """العملاء بيتبعوا المنطقة: عميل جديد من المندوب الإضافي بيتسجّل على المندوب الثابت، فمتضيعش لما الإضافي يتقفل."""
-    reg = region_of_rep(db, rep_id)
-    return reg.rep_id if reg and reg.rep_id else rep_id
-
-
-def extra_is_off(db: Session, rep_id: int) -> bool:
-    """هل المندوب ده إضافي على منطقة ومقفول (OFF)؟ (عشان نقوله السبب بدل رسالة عامة)"""
-    return bool(db.scalar(select(Region.id).where(Region.active.is_(True), Region.extra_rep_id == rep_id, Region.extra_rep_on.is_(False))))
+def rep_scope_ids(db: Session, user) -> list[int]:
+    """أرقام المناديب اللي المندوب ده يقدر يتعامل مع عملائهم: نفسه + مندوب المنطقة الأساسي لو هو مندوب إضافي شغّال."""
+    ids = [user.id]
+    reg = db.scalar(select(Region).where(Region.extra_rep_id == user.id, Region.extra_on.is_(True), Region.active.is_(True)))
+    if reg and reg.rep_id:
+        ids.append(reg.rep_id)
+    return ids
 
 
 def region_prices(db: Session, region_id: int) -> dict[int, int]:

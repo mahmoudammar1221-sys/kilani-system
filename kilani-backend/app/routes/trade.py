@@ -139,7 +139,7 @@ def customers(db: Session = Depends(get_db), u: User = Depends(current_user)):
         return []
     q = select(Customer).where(Customer.status != "rejected").order_by(Customer.id)
     if u.role == "rep":
-        q = q.where(Customer.rep_id.in_(catalog.region_rep_ids(db, u.id)))     # عملاء المنطقة (الثابت + الإضافي لو ON)
+        q = q.where(Customer.rep_id.in_(catalog.rep_scope_ids(db, u)))
     return db.scalars(q).all()
 
 
@@ -147,7 +147,7 @@ def customers(db: Session = Depends(get_db), u: User = Depends(current_user)):
 def add_customer(d: CustomerIn, db: Session = Depends(get_db), u: User = Depends(require("rep", "sales"))):
     """المندوب بيضيف عميل باسم المحل واللوكيشن، وبيروح لاعتماد الإدارة."""
     n = db.scalar(select(func.count(Customer.id))) or 0
-    c = Customer(name=d.name, icon=d.icon, color=n % 10, rep_id=catalog.customer_owner(db, u.id) if u.role == "rep" else None, lat=d.lat, lng=d.lng,
+    c = Customer(name=d.name, icon=d.icon, color=n % 10, rep_id=catalog.rep_scope_ids(db, u)[-1] if u.role == "rep" else None, lat=d.lat, lng=d.lng,
                  status="pending" if u.role == "rep" else "active")
     db.add(c)
     db.flush()
@@ -162,7 +162,7 @@ def add_customer(d: CustomerIn, db: Session = Depends(get_db), u: User = Depends
 def collect(d: CollectionIn, db: Session = Depends(get_db), u: User = Depends(require("rep", "sales", "acc"))):
     """تحصيل دين من عميل بدون فاتورة جديدة."""
     c = db.scalar(select(Customer).where(Customer.id == d.customer_id).with_for_update())
-    if not c or (u.role == "rep" and c.rep_id not in catalog.region_rep_ids(db, u.id)):
+    if not c or (u.role == "rep" and c.rep_id not in catalog.rep_scope_ids(db, u)):
         raise HTTPException(404, "العميل غير موجود")
     if d.amount_c > c.debt_c:
         raise HTTPException(422, "المبلغ أكبر من دين العميل")

@@ -321,8 +321,8 @@ class RegionIn(BaseModel):
 class RegionPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
     rep_id: int | None = None            # لو اتبعت null يتشال المندوب من المنطقة
-    extra_rep_id: int | None = None      # المندوب الإضافي (null = يتشال، وبيتقفل لوحده)
-    extra_rep_on: bool | None = None     # ON/OFF للمندوب الإضافي
+    extra_rep_id: int | None = None      # المندوب الإضافي (null = شيله)
+    extra_on: bool | None = None         # ON/OFF للمندوب الإضافي
     active: bool | None = None
 
 

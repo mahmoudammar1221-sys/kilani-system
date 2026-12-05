@@ -168,11 +168,7 @@ def R(label, amount_c, sub=None, ref_type=None, ref_id=None):
 
 def _names(db):
     reps = {u.id: u.name for u in db.scalars(select(User).where(User.role == "rep"))}
-    regions = {}
-    for r in db.scalars(select(Region).where(Region.active.is_(True))):
-        for rid in (r.rep_id, r.extra_rep_id):         # الثابت والإضافي بيتسمّوا باسم المنطقة
-            if rid is not None:
-                regions[rid] = r.name
+    regions = {r.rep_id: r.name for r in db.scalars(select(Region).where(Region.active.is_(True), Region.rep_id.is_not(None)))}
     return reps, regions
 
 

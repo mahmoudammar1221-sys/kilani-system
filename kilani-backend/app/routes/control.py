@@ -1,6 +1,6 @@
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
@@ -10,7 +10,7 @@ from ..models import (Account, Anomaly, Approval, ChatMessage, Customer, Divisio
                       JournalLine, Purchase, StaffLocation, User)
 from ..schemas import (CloseIn, ChatIn, DecisionIn, ExpenseIn, HandoverIn, PingIn, StampIn, TrackingIn)
 from ..security import ROLE_LABELS, current_user, require
-from ..services import accounting_rules as acc, anomaly_rules, audit, cards, closing, ledger, reports
+from ..services import accounting_rules as acc, anomaly_rules, audit, cards, closing, ledger, profit, reports
 from ..services.pure_extras import tracking_state
 from ..util import CAIRO, month_bounds, now_utc, today_cairo
 
@@ -159,28 +159,32 @@ def decide(aid: int, d: DecisionIn, db: Session = Depends(get_db), u: User = Dep
 
 # ---------- التقارير ----------
 @router.get("/reports/dashboard", tags=["reports"])
-def dashboard(mode: str = Query("month", pattern="^(day|month|year)$"), day: date | None = None,
+def dashboard(request: Request, mode: str = Query("month", pattern="^(day|month|year)$"), day: date | None = None,
               scope: str = Query("all", pattern="^(all|regular|special)$"), db: Session = Depends(get_db),
               u: User = Depends(require("acc", "sales", "buy"))):
     t = today_cairo()
-    return reports.dashboard(db, mode, day or t, t, scope)
+    d = reports.dashboard(db, mode, day or t, t, scope)
+    return d if profit.is_unlocked(db, u, request) else profit.mask_dashboard(d)
 
 
 @router.get("/reports/card/{card}", tags=["reports"])
-def card_detail(card: str, mode: str = Query("month", pattern="^(day|month|year)$"), day: date | None = None,
+def card_detail(request: Request, card: str, mode: str = Query("month", pattern="^(day|month|year)$"), day: date | None = None,
                 scope: str = Query("all", pattern="^(all|regular|special)$"), db: Session = Depends(get_db),
                 u: User = Depends(require("acc", "sales", "buy"))):
     """شاشة تفاصيل الكارت: الرقم + اتحسب ازاي + اللي ورا الرقم. بتطلع من نفس حساب الكارت بالظبط."""
     if card not in cards.KEYS:
         raise HTTPException(404, "كارت غير معروف")
+    if card == "profit" and not profit.is_unlocked(db, u, request):
+        raise HTTPException(403, "كارت الربح مقفول — ادخل الباسورد")
     t = today_cairo()
     return cards.detail(db, card, mode, day or t, t, scope)
 
 
 @router.get("/reports/special", tags=["reports"])
-def special_report(mode: str = Query("month", pattern="^(day|month|year)$"), day: date | None = None, db: Session = Depends(get_db),
+def special_report(request: Request, mode: str = Query("month", pattern="^(day|month|year)$"), day: date | None = None, db: Session = Depends(get_db),
                    u: User = Depends(require("acc", "sales", "buy"))):
-    return reports.special_summary(db, mode, day or today_cairo())
+    d = reports.special_summary(db, mode, day or today_cairo())
+    return d if profit.is_unlocked(db, u, request) else profit.mask_special(d)
 
 
 @router.get("/reports/gifts", tags=["reports"])
@@ -190,7 +194,7 @@ def gifts(mode: str = Query("month", pattern="^(day|month|year)$"), day: date | 
 
 
 @router.get("/reports/export/{kind}", tags=["reports"])
-def export(kind: str, month: str = Query(pattern=r"^\d{4}-\d{2}$"), db: Session = Depends(get_db), u: User = Depends(require("acc", "sales", "buy"))):
+def export(request: Request, kind: str, month: str = Query(pattern=r"^\d{4}-\d{2}$"), db: Session = Depends(get_db), u: User = Depends(require("acc", "sales", "buy"))):
     """تصدير Excel شهري للمبيعات والمشتريات والحسابات."""
     y, m = map(int, month.split("-"))
     a, b = month_bounds(y, m)
@@ -200,7 +204,8 @@ def export(kind: str, month: str = Query(pattern=r"^\d{4}-\d{2}$"), db: Session 
     if (kind == "sales" and u.role == "buy") or (kind == "purchases" and u.role == "sales"):
         raise HTTPException(403, "مالكش صلاحية على التقرير ده")
     audit.log(db, u, "export", kind, month)
-    return Response(fn(db, a, b), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    data = fn(db, a, b, profit.is_unlocked(db, u, request)) if kind == "sales" else fn(db, a, b)
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{kind}-{month}.xlsx"'})
 
 
