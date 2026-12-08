@@ -3,6 +3,8 @@ import { useApp } from '../store.jsx'
 import { api, setToken } from '../lib/api.js'
 import { getFix, DEV } from '../lib/geo.js'
 import { Btn, Card, Chip, Field } from '../ui.jsx'
+import { queued } from '../lib/queue.js'
+import { cleanDevice } from '../lib/clean.js'
 
 export function Receipts() {
   const { products } = useApp()
@@ -45,6 +47,7 @@ export function Settings() {
       <Btn kind={me.tracking_on ? 'ok' : 'ghost'} onClick={toggle}>{me.tracking_on ? 'شغّال' : 'مقفول'}</Btn></Card>
     <Card className="p-3 flex items-center justify-between"><b>المظهر</b><div className="flex gap-1">{[['dark', 'داكن'], ['light', 'فاتح']].map(([k, t]) => <button key={k} onClick={() => applyTheme(k)} className={`px-3 py-1 rounded-lg border ${theme === k ? 'bg-brand text-brand-ink border-brand' : 'border-line'}`}>{t}</button>)}</div></Card>
     <Card className="p-3"><b className="block mb-2">تغيير كلمة السر</b><Field label="الحالية" type="password" value={o} onChange={(e) => setO(e.target.value)} /><Field label="الجديدة" type="password" value={n} onChange={(e) => setN(e.target.value)} /><Btn disabled={!o || n.length < 6} onClick={pw}>تغيير</Btn></Card>
+    <Btn kind="ghost" className="w-full" onClick={() => { if (queued().length) return say(`فيه ${queued().length} فاتورة لسه ماتبعتتش — استنى لحد ما النت يرجع`, 'bad'); if (confirm('تنضيف التطبيق: بيفضل دخولك وبياناتك على السيرفر. تكمل؟')) cleanDevice(["kl_token", "kl_dev", "kl_theme"]) }}>🧹 تنضيف التطبيق (شهر جديد)</Btn>
     <Btn kind="ghost" className="w-full" onClick={logout}>تسجيل خروج</Btn>
     {DEV && <Card className="p-3 border-warn"><button onClick={() => setDev(!dev)} className="font-bold text-warn">🛠 وضع المطوّر (مش بيظهر في الإنتاج)</button>
       {dev && <div className="mt-3"><Field label="محاكاة موقع lat,lng" value={sim} onChange={(e) => setSim(e.target.value)} placeholder="29.9602,31.2569" /><div className="flex gap-2"><Btn kind="ghost" onClick={setSimLoc}>فعّل</Btn><Btn kind="ghost" onClick={() => { try { localStorage.removeItem('kl_sim') } catch {} ; say('اتلغى') }}>إلغاء</Btn></div>

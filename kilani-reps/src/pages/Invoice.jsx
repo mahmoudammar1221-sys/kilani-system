@@ -5,10 +5,11 @@ import { enqueue, uuid } from '../lib/queue.js'
 import { computeInvoice, priceDevPct, stockLeft } from '../lib/calc.js'
 import { egp, fmt, parseEgp } from '../lib/money.js'
 import { getFix, haversine, cairoToday, TOLERANCE_M } from '../lib/geo.js'
-import { parseVoice, listen } from '../lib/voice.js'
+import { parseVoice, listen, norm } from '../lib/voice.js'
 import { rank, suggest, getUsage, bumpUsage } from '../lib/search.js'
 import { Store, Chip, Btn, Sheet } from '../ui.jsx'
 import Receipt from '../components/Receipt.jsx'
+import { iconOf, colorOf, speak, sayMoney } from '../lib/icons.js'
 
 const MODES = [['sale', 'بيع'], ['gift', 'هدية'], ['return', 'مرتجع']]
 const KINDS = ['sale', 'gift', 'return_deduct', 'return_replace']
@@ -17,7 +18,7 @@ const kindOf = (mode, r) => (mode === 'return' ? r?.rk || 'return_deduct' : mode
 const NEEDS_STOCK = ['sale', 'gift', 'return_replace']
 const effPrice = (p, row, mul) => row?.price_c ?? Math.round(p.price_c * mul)
 
-export default function Invoice({ customer: cust, onBack }) {
+export default function Invoice({ customer: cust, onBack, prefill }) {
   const { products, lists, stock, me, say, load, setPending } = useApp()
   const [rows, setRows] = useState({})            // {pid: {sale,gift,return_deduct,return_replace, price_c?}}
   const [mode, setMode] = useState('sale')
@@ -26,6 +27,7 @@ export default function Invoice({ customer: cust, onBack }) {
   const [existing, setExisting] = useState(null), [loaded, setLoaded] = useState(false)
   const [fix, setFix] = useState(null)
   const [entry, setEntry] = useState('type'), [usage] = useState(getUsage), qRef = useRef(null)
+  const [retKind, setRetKind] = useState('return_deduct'), [search, setSearch] = useState(false), [pad, setPad] = useState(false), [last, setLast] = useState(null)
   const [voice, setVoice] = useState(false), [busy, setBusy] = useState(false), [done, setDone] = useState(null), [editPx, setEditPx] = useState(null)
   const mul = cust.price_mul ?? 1
   const byId = useMemo(() => Object.fromEntries(products.map((p) => [p.id, p])), [products])
@@ -51,6 +53,12 @@ export default function Invoice({ customer: cust, onBack }) {
     return () => { off = true }
   }, [cust.id])
 
+  useEffect(() => { // آخر فاتورة قبل النهارده للمحل (لزرار «زي آخر مرة»)
+    let off = false
+    api('/invoices', { query: { customer_id: cust.id, limit: 5 } }).then(async (l) => { const o = [...l].filter((x) => x.day !== cairoToday()).sort((a, b) => b.id - a.id)[0]; if (o && !off) { const d = await api('/invoices/' + o.id); if (!off) setLast(d.lines.filter((x) => x.kind === 'sale')) } }).catch(() => {})
+    return () => { off = true }
+  }, [cust.id])
+  const repeatLast = () => { const r = {}; (last || []).forEach((x) => { const a = stock[x.product_id] ?? 0, q = Math.min(x.qty, a); if (q > 0 && byId[x.product_id]) r[x.product_id] = { sale: q } }); setRows(r); say(Object.keys(r).length ? 'اتحطت أصناف آخر مرة — عدّل لو محتاج' : 'مفيش رصيد من أصناف آخر مرة', Object.keys(r).length ? 'ok' : 'bad') }
   // رصيد العربية بعد إضافة كميات الفاتورة القديمة (لأنها بتتخصم عند التعديل)
   const avail = (pid) => (stock[pid] ?? 0) + (existing ? (existing.lines || []).filter((l) => l.product_id === pid && NEEDS_STOCK.includes(l.kind)).reduce((a, l) => a + l.qty, 0) : 0)
 
@@ -94,8 +102,9 @@ export default function Invoice({ customer: cust, onBack }) {
     if (shown.length >= 1 && q.trim()) { const p = shown[0], k = kindOf(mode, rows[p.id]); setQty(p.id, k, ((rows[p.id] || {})[k] || 0) + 1); setQ(''); qRef.current?.focus() }
   }
 
-  const applyVoice = (text) => {
-    const r = parseVoice(text, { products, customers: [] })
+  const applyVoice = (text, parsed) => {
+    if (!parsed && /^(احفظ|احفظها|خلص|خلصها|خلصه|تمام احفظ|سجل|سجلها)$/.test(norm(text))) { setVoice(false); return save() }
+    const r = parsed || parseVoice(text, { products, customers: [] })
     const nr = { ...rows }
     const put = (src, kind) => Object.entries(src).forEach(([pid, qty]) => {
       const cur = { ...(nr[pid] || {}) }; let q2 = qty
@@ -108,6 +117,8 @@ export default function Invoice({ customer: cust, onBack }) {
     r.flags.forEach((f) => say(f, 'bad')); if (!r.flags.length) say('تمام، راجع الأصناف'); setVoice(false)
   }
 
+  const appliedPre = useRef(false)
+  useEffect(() => { if (prefill && loaded && !appliedPre.current) { appliedPre.current = true; applyVoice(null, prefill) } }, [loaded]) // eslint-disable-line
   const save = async () => {
     if (!lines.length) return say('الفاتورة فاضية', 'bad')
     if (calc.over) return say('المدفوع أكبر من الإجمالي المستحق', 'bad')
@@ -128,74 +139,82 @@ export default function Invoice({ customer: cust, onBack }) {
     setBusy(false)
   }
 
-  const locChip = dist == null ? <Chip>📍 مفيش موقع</Chip> : dist <= TOLERANCE_M ? <Chip tone="ok">📍 اللوكيشن مظبوط ({dist} م)</Chip> : <Chip tone="bad">📍 لوكيشن مختلف ({dist} م)</Chip>
+  const locChip = dist == null ? <Chip>📍 مفيش موقع</Chip> : dist <= TOLERANCE_M ? <Chip tone="ok">📍 مظبوط</Chip> : <Chip tone="bad">📍 لوكيشن مختلف ({dist} م)</Chip>
+  const k = kindOf(mode, { rk: retKind })
+  const tap = (p) => { if (mode !== 'return' && avail(p.id) <= 0) return say('خلصان من العربية', 'bad'); setQty(p.id, k, ((rows[p.id] || {})[k] || 0) + 1); setQ('') }
+  const items = lines.filter((l) => l.kind === 'sale').length
+  const MODE_STYLE = { sale: 'bg-ok text-white', gift: 'bg-[#8a3fd6] text-white', return: 'bg-bad text-white' }
+  const MODE_ICON = { sale: '🛒', gift: '🎁', return: '↩️' }
 
   return (
-    <div className="min-h-full flex flex-col pb-72">
-      <div className="sticky top-0 z-10 bg-bg border-b border-line p-3 safe-t">
-        <div className="flex items-center gap-2"><button onClick={onBack} className="text-2xl px-1">→</button><Store c={cust} size={38} />
-          <div className="min-w-0 flex-1"><div className="font-extrabold truncate">{cust.name}</div><div className="flex gap-1 flex-wrap">{locChip}{existing && <Chip tone="brand">تعديل {existing.no}</Chip>}</div></div>
-          </div>
-        <div className="grid grid-cols-2 gap-2 mt-2">{[['type', '✍️ كتابة'], ['voice', '🎙️ صوت']].map(([k, t]) => <button key={k} onClick={() => { setEntry(k); if (k === 'voice') setVoice(true) }} className={`py-3 rounded-2xl text-lg font-bold border ${entry === k ? 'bg-brand text-brand-ink border-brand' : 'border-line text-mute'}`}>{t}</button>)}</div>
-        {entry === 'type' && <input ref={qRef} autoFocus value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && quickAdd()} placeholder="اكتب اسم الصنف... (Enter يضيف أول صنف)" className="mt-2 w-full rounded-2xl bg-card2 border border-brand px-4 py-4 text-lg outline-none" />}
-        {entry === 'voice' && <button onClick={() => setVoice(true)} className="mt-2 w-full rounded-2xl bg-brand text-brand-ink py-5 text-xl font-extrabold">🎙️ اضغط وقول الفاتورة</button>}
-        <div className="flex gap-1 mt-2 overflow-x-auto">{MODES.map(([k, t]) => <button key={k} onClick={() => setMode(k)} className={`px-5 py-3 rounded-full text-base whitespace-nowrap border ${mode === k ? 'bg-brand text-brand-ink border-brand font-bold' : 'border-line text-mute'}`}>{t}</button>)}</div>
-        <div className="flex gap-1 mt-2 overflow-x-auto">
-          <button onClick={() => setList(null)} className={`px-3 py-1 rounded-full text-xs border ${!list ? 'border-brand text-brand' : 'border-line text-mute'}`}>كل الأصناف</button>
-          {lists.map((l) => <button key={l.id} onClick={() => setList(l)} className={`px-3 py-1 rounded-full text-xs whitespace-nowrap border ${list?.id === l.id ? 'border-brand text-brand' : 'border-line text-mute'}`}>{l.name}</button>)}
-          </div>
+    <div className="min-h-full flex flex-col pb-56">
+      <div className="sticky top-0 z-10 bg-bg border-b border-line p-2 safe-t">
+        <div className="flex items-center gap-2"><button onClick={onBack} className="text-3xl px-2">→</button><Store c={cust} size={40} />
+          <div className="min-w-0 flex-1"><div className="font-extrabold text-lg truncate">{cust.name}</div><div className="flex gap-1 flex-wrap">{locChip}{existing && <Chip tone="brand">تعديل {existing.no}</Chip>}</div></div></div>
+        <div className="grid grid-cols-3 gap-2 mt-2">{MODES.map(([m, t]) => <button key={m} onClick={() => setMode(m)} className={`py-3 rounded-2xl text-xl font-extrabold border-2 transition ${mode === m ? MODE_STYLE[m] + ' border-transparent scale-[1.02]' : 'border-line text-mute'}`}><span className="block text-2xl">{MODE_ICON[m]}</span>{t}</button>)}</div>
+        {mode === 'return' && <div className="grid grid-cols-2 gap-2 mt-2">{[['return_deduct', 'اخصم من الفاتورة'], ['return_replace', 'بدّل بصنف جديد']].map(([x, t]) => <button key={x} onClick={() => setRetKind(x)} className={`py-3 rounded-2xl text-base font-bold border-2 ${retKind === x ? 'bg-bad/15 border-bad text-bad' : 'border-line text-mute'}`}>{t}</button>)}</div>}
+        <div className="flex gap-2 mt-2">
+          <button onClick={() => setVoice(true)} className="flex-1 py-3 rounded-2xl bg-brand text-brand-ink text-lg font-extrabold">🎙️ قول الفاتورة</button>
+          {last && !existing && <button onClick={repeatLast} className="flex-1 py-3 rounded-2xl bg-card2 border border-brand text-brand text-lg font-extrabold">🔁 زي آخر مرة</button>}
+          <button onClick={() => { setSearch(!search); setTimeout(() => qRef.current?.focus(), 50) }} className={`px-4 rounded-2xl border text-2xl ${search ? 'border-brand' : 'border-line'}`}>🔍</button></div>
+        {search && <input ref={qRef} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && quickAdd()} placeholder="اكتب اسم الصنف" className="mt-2 w-full rounded-2xl bg-card2 border border-brand px-4 py-3 text-lg outline-none" />}
+        {lists.length > 0 && <div className="flex gap-2 mt-2 overflow-x-auto"><button onClick={() => setList(null)} className={`px-4 py-2 rounded-full text-base border ${!list ? 'border-brand text-brand font-bold' : 'border-line text-mute'}`}>الكل</button>
+          {lists.map((l) => <button key={l.id} onClick={() => setList(l)} className={`px-4 py-2 rounded-full text-base whitespace-nowrap border ${list?.id === l.id ? 'border-brand text-brand font-bold' : 'border-line text-mute'}`}>{l.name}</button>)}</div>}
       </div>
 
-      <div className="p-3 space-y-2">
-        {!loaded && <p className="text-mute text-sm">بدوّر على فاتورة النهارده...</p>}
-        {hint && <button onClick={() => setQ(hint.name)} className="w-full rounded-2xl border border-warn bg-warn/10 p-4 text-lg text-right">هل تقصد <b>«{hint.name}»</b>؟ <span className="text-brand underline">اضغط للتأكيد</span></button>}
-        {q.trim() && !shown.length && !hint && <p className="text-center text-mute py-6">مفيش صنف بالاسم ده في منطقتك.</p>}
-        {shown.map((p) => {
-          const r = rows[p.id] || {}, a = avail(p.id), left = stockLeft(a, lines, p.id), px = effPrice(p, r, mul)
+      <div className="p-2">
+        {!loaded && <p className="text-mute text-sm p-2">بدوّر على فاتورة النهارده...</p>}
+        {hint && <button onClick={() => setQ(hint.name)} className="w-full mb-2 rounded-2xl border border-warn bg-warn/10 p-4 text-lg text-right">هل تقصد <b>«{hint.name}»</b>؟ <span className="text-brand underline">اضغط</span></button>}
+        {q.trim() && !shown.length && !hint && <p className="text-center text-mute py-6">مفيش صنف بالاسم ده.</p>}
+        <div className="grid grid-cols-2 gap-2">{shown.map((p) => {
+          const r = rows[p.id] || {}, a = avail(p.id), n = r[k] || 0, out = mode !== 'return' && a <= 0, px = effPrice(p, r, mul)
+          const others = KINDS.filter((x) => x !== k && r[x] > 0)
           const dev = r.price_c != null && priceDevPct(Math.round(p.price_c * mul), r.price_c) > me.price_limit_pct
           return (
-            <div key={p.id} className="bg-card border border-line rounded-2xl p-3">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0"><div className="font-bold text-lg">{p.name}</div>
-                  <div className="flex gap-1 mt-1 flex-wrap"><Chip tone={a <= 0 ? 'bad' : left < 5 ? 'warn' : 'ok'}>في العربية: {a}</Chip>
-                    {KINDS.filter((k) => r[k] > 0 && k !== 'sale').map((k) => <Chip key={k} tone="brand">{KIND_T[k]} {r[k]}</Chip>)}</div></div>
-                <button onClick={() => setEditPx(p.id)} className={`text-sm rounded-lg px-2 py-1 border ${dev ? 'border-warn text-warn' : 'border-line'}`}>{egp(px)} ✎</button>
-              </div>
-              {mode === 'return' && <div className="flex rounded-xl overflow-hidden border border-line text-xs mt-2">{[['return_deduct', 'خصم من الفاتورة'], ['return_replace', 'استبدال بصنف جديد']].map(([k, t]) => <button key={k} onClick={() => setRows({ ...rows, [p.id]: { ...r, rk: k } })} className={`flex-1 py-2 ${kindOf(mode, r) === k ? 'bg-brand text-brand-ink font-bold' : ''}`}>{t}</button>)}</div>}
-              <div className="flex items-center justify-center gap-3 mt-2">
-                <button onClick={() => setQty(p.id, kindOf(mode, r), (r[kindOf(mode, r)] || 0) - 1)} className="w-16 h-16 rounded-2xl bg-card2 text-4xl">−</button>
-                <input type="number" inputMode="numeric" value={r[kindOf(mode, r)] || ''} placeholder="0" onChange={(e) => setQty(p.id, kindOf(mode, r), +e.target.value)} className="w-24 h-16 rounded-2xl bg-card2 text-center text-3xl font-bold outline-none focus:ring-2 ring-brand" />
-                <button onClick={() => setQty(p.id, kindOf(mode, r), (r[kindOf(mode, r)] || 0) + 1)} className="w-16 h-16 rounded-2xl bg-brand text-brand-ink text-4xl">+</button>
-              </div>
+            <div key={p.id} className={`relative rounded-3xl border-2 overflow-hidden select-none ${n > 0 ? 'border-brand bg-brand/10' : 'border-line bg-card'} ${out ? 'opacity-40' : ''}`}>
+              <button onClick={() => tap(p)} className="w-full text-center px-2 pt-3 pb-2 active:scale-[.97] transition">
+                <div className="mx-auto grid place-items-center rounded-2xl text-5xl" style={{ width: 76, height: 76, background: colorOf(p.id) + '33' }}>{iconOf(p.name)}</div>
+                <div className="font-extrabold text-lg leading-tight mt-2 min-h-[2.6rem]">{p.name}</div>
+                <div className="text-base font-bold text-brand">{egp(px)}</div>
+                <div className={`text-sm ${out ? 'text-bad font-bold' : 'text-mute'}`}>{out ? 'خلصان' : `متاح ${a}`}</div>
+              </button>
+              {others.length > 0 && <div className="px-2 pb-1 flex gap-1 flex-wrap justify-center">{others.map((x) => <Chip key={x} tone="brand">{x === 'sale' ? 'بيع' : KIND_T[x]} {r[x]}</Chip>)}</div>}
+              {n > 0 && <div className="absolute top-2 left-2 min-w-9 h-9 px-2 rounded-full bg-brand text-brand-ink text-xl font-extrabold grid place-items-center shadow">{n}</div>}
+              {n > 0 && <button onClick={() => setQty(p.id, k, n - 1)} className="w-full py-3 bg-card2 text-bad text-3xl font-extrabold border-t border-line">−</button>}
+              <button onClick={() => setEditPx(p.id)} className={`absolute top-2 right-2 text-xs rounded-lg px-1.5 py-0.5 border bg-card ${dev ? 'border-warn text-warn' : 'border-line text-mute'}`}>✎</button>
             </div>)
-        })}
+        })}</div>
       </div>
 
-      <div className="fixed bottom-0 inset-x-0 bg-card border-t border-line p-3 safe-b z-20 shadow-[0_-8px_24px_rgba(0,0,0,.35)]">
+      <div className="fixed bottom-0 inset-x-0 bg-card border-t border-line p-2 safe-b z-20 shadow-[0_-8px_24px_rgba(0,0,0,.35)]">
         {flags.map((f, i) => <div key={i} className="text-warn text-xs mb-1">⚠️ {f} — هتروح للمراجعة</div>)}
-        {calc.credit_added > 0 && <div className="text-ok text-xs mb-1">المرتجع أكبر من الفاتورة: {egp(calc.credit_added)} رصيد للمحل</div>}
-        <div className="grid grid-cols-3 gap-2 text-center mb-2">
-          <div className="bg-card2 rounded-xl p-2"><div className="text-[11px] text-mute">الفاتورة الجديدة</div><div className="font-extrabold">{egp(calc.due)}</div></div>
-          <div className="bg-card2 rounded-xl p-2"><div className="text-[11px] text-mute">+ دين سابق</div><div className={`font-extrabold ${prev ? 'text-bad' : ''}`}>{egp(prev)}</div></div>
-          <div className="bg-brand/15 rounded-xl p-2"><div className="text-[11px] text-brand">= الإجمالي المستحق</div><div className="font-extrabold text-brand">{egp(calc.total_due)}</div></div>
-        </div>
-        <div className="flex gap-2 items-center mb-2">
-          <div className="flex rounded-xl overflow-hidden border border-line text-sm shrink-0">{[['cash', 'كاش'], ['credit', 'آجل'], ['custom', 'مخصص']].map(([k, t]) => <button key={k} onClick={() => { setPayM(k); setPaidS(k === 'custom' ? '' : k === 'credit' ? '0' : '') }} className={`px-3 py-2 ${payM === k ? 'bg-brand text-brand-ink font-bold' : ''}`}>{t}</button>)}</div>
-          {payM === 'custom' ? <input autoFocus inputMode="decimal" value={paidS} onChange={(e) => setPaidS(e.target.value)} placeholder="المبلغ المدفوع كاش" className="flex-1 min-w-0 rounded-xl bg-card2 border border-brand px-3 py-2 outline-none" />
-            : <div className="flex-1 text-sm text-mute text-center">{payM === 'cash' ? `هتستلم ${egp(calc.total_due)}` : 'مفيش دفع — الكل دين'}</div>}
-        </div>
-        <div className="flex items-center justify-between text-sm mb-2"><span className="text-mute">المتبقي هيترحّل كدين جديد:</span><b className={calc.over ? 'text-bad' : calc.carry_over ? 'text-bad' : 'text-ok'}>{calc.over ? 'المدفوع أكبر من المستحق!' : egp(calc.carry_over)}</b></div>
-        <Btn className="w-full" disabled={busy || !lines.length || calc.over} onClick={save}>{busy ? '...' : existing ? 'حفظ التعديل' : 'حفظ الفاتورة'}</Btn>
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <div><div className="text-sm text-mute">{items} صنف{prev ? ` — عليه دين ${egp(prev)}` : ''}</div><div className="text-3xl font-extrabold text-brand">{egp(calc.total_due)}</div></div>
+          <button onClick={() => speak(`الإجمالي المستحق ${sayMoney(calc.total_due)}`)} className="w-16 h-16 rounded-2xl bg-card2 border border-line text-3xl" aria-label="اسمع المبلغ">🔊</button></div>
+        <div className="grid grid-cols-3 gap-2 mb-2">{[['cash', '💵 دفع كله'], ['credit', '📒 آجل'], ['custom', '✍️ دفع جزء']].map(([m, t]) => <button key={m} onClick={() => { setPayM(m); setPaidS(m === 'credit' ? '0' : ''); if (m === 'custom') setPad(true) }} className={`py-3 rounded-2xl text-base font-extrabold border-2 ${payM === m ? 'bg-brand text-brand-ink border-brand' : 'border-line text-mute'}`}>{t}</button>)}</div>
+        {payM === 'custom' && <button onClick={() => setPad(true)} className="w-full mb-2 rounded-2xl bg-card2 border border-brand py-2 text-lg font-bold">دفع {paidS || 0} ج — فاضل {egp(calc.carry_over)} <span className="text-brand">(غيّر)</span></button>}
+        {calc.over && <div className="text-bad text-sm mb-1">المدفوع أكبر من المستحق!</div>}
+        <button disabled={busy || !lines.length || calc.over} onClick={save} className="w-full py-5 rounded-2xl bg-ok text-white text-2xl font-extrabold disabled:opacity-40 active:scale-[.98]">{busy ? '...' : existing ? '✅ حفظ التعديل' : '✅ خلّص الفاتورة'}</button>
       </div>
 
       <Sheet open={editPx != null} onClose={() => setEditPx(null)} title="سعر الصنف">
         {editPx != null && <PriceEdit p={byId[editPx]} base={Math.round(byId[editPx].price_c * mul)} cur={rows[editPx]?.price_c} limit={me.price_limit_pct}
           onSet={(c) => { setRows((rs) => ({ ...rs, [editPx]: { ...(rs[editPx] || {}), price_c: c } })); setEditPx(null) }} />}
       </Sheet>
+      <Sheet open={pad} onClose={() => setPad(false)} title="كام استلمت؟"><Keypad value={paidS} onChange={setPaidS} max={calc.total_due} onOk={() => setPad(false)} /></Sheet>
       <VoiceSheet open={voice} onClose={() => setVoice(false)} onText={applyVoice} />
       {done && <Receipt inv={done} customer={cust.name} onClose={() => { setDone(null); onBack() }} />}
     </div>
   )
+}
+
+// لوحة أرقام كبيرة (من غير كيبورد الموبايل)
+function Keypad({ value, onChange, max, onOk }) {
+  const press = (d) => { const v = String(value || ''); if (d === '⌫') return onChange(v.slice(0, -1)); if (d === '.' && v.includes('.')) return; onChange(v + d) }
+  return (<div>
+    <div className="text-center text-4xl font-extrabold py-3 rounded-2xl bg-card2 mb-3">{value || '0'} <span className="text-lg text-mute">ج</span></div>
+    <div className="grid grid-cols-3 gap-2">{['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map((d) => <button key={d} onClick={() => press(d)} className="py-5 rounded-2xl bg-card2 border border-line text-3xl font-bold active:bg-brand/20">{d}</button>)}</div>
+    <div className="grid grid-cols-2 gap-2 mt-3"><button onClick={() => onChange(fmt(max))} className="py-4 rounded-2xl border border-brand text-brand text-lg font-bold">الكل</button><button onClick={onOk} className="py-4 rounded-2xl bg-ok text-white text-xl font-extrabold">تمام</button></div></div>)
 }
 
 function PriceEdit({ p, base, cur, limit, onSet }) {
