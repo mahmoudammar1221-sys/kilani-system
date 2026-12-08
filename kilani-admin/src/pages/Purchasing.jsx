@@ -8,8 +8,10 @@ import ProductLines, { toLines } from '../components/ProductLines.jsx'
 import { Days } from './Sales.jsx'
 
 export default function Purchasing() {
-  const [tab, setTab] = useState('stock')
-  return (<div className="p-3 pb-24"><div className="mb-3 overflow-x-auto"><Seg value={tab} onChange={setTab} options={[['stock', 'المخزن الرئيسي'], ['buy', 'فاتورة شراء'], ['sup', 'الموردين'], ['dist', 'توزيع المناديب'], ['prod', 'الأصناف والأسعار'], ['days', 'تقفيل الأيام']]} /></div>
+  const { scope } = useApp(), sp = scope === 'special'
+  const [tab, setTab] = useState(sp ? 'buy' : 'stock')
+  const opts = sp ? [['buy', 'فاتورة شراء خاصة'], ['sup', 'الموردين']] : [['stock', 'المخزن الرئيسي'], ['buy', 'فاتورة شراء'], ['sup', 'الموردين'], ['dist', 'توزيع المناديب'], ['prod', 'الأصناف والأسعار'], ['days', 'تقفيل الأيام']]
+  return (<div className="p-3 pb-24"><div className="mb-3 overflow-x-auto"><Seg value={tab} onChange={setTab} options={opts} /></div>
     {tab === 'stock' && <MainStock />}{tab === 'buy' && <Buy />}{tab === 'sup' && <Suppliers />}{tab === 'dist' && <Distribute />}{tab === 'prod' && <Products />}{tab === 'days' && <Days division="buy" />}</div>)
 }
 
@@ -22,10 +24,13 @@ function MainStock() {
 }
 
 function Buy() {
-  const { say } = useApp()
-  const prods = useGet('/products'), sup = useGet('/suppliers'), list = useGet('/purchases', { day: todayStr() })
-  const [kind, setKind] = useState('regular'), [sid, setSid] = useState(''), [lines, setLines] = useState({}), [paidS, setPaidS] = useState(''), [busy, setBusy] = useState(false), [newSup, setNewSup] = useState('')
-  const P = prods.data || [], byId = Object.fromEntries(P.map((p) => [p.id, p]))
+  const { say, scope } = useApp(), kind = scope === 'special' ? 'special' : 'regular'
+  const prods = useGet('/products'), sup = useGet('/suppliers'), list = useGet('/purchases', { day: todayStr(), kind })
+  const [sid, setSid] = useState(''), [lines, setLines] = useState({}), [paidS, setPaidS] = useState(''), [busy, setBusy] = useState(false)
+  const sp = useGet(`/suppliers/${sid}/products`, undefined, !!sid)
+  // المورد اتحدد: بنعرض أصنافه هو بأسعار الشراء منه. لو مفيش أصناف متسجّلة له بنعرض كل الأصناف.
+  const mine = sid && !sp.loading && sp.data?.length ? sp.data : null
+  const P = mine ? mine.map((x) => ({ id: x.product_id, name: x.name, cost_c: x.cost_c, std: x.std_cost_c })) : (prods.data || []), byId = Object.fromEntries(P.map((p) => [p.id, p]))
   const L = toLines(lines, null, (pid) => byId[pid].cost_c ?? 0, 'cost_c')
   const total = L.reduce((a, l) => a + l.qty * l.cost_c, 0), paid = paidS === '' ? 0 : parseEgp(paidS)
   const save = async () => {
@@ -34,13 +39,12 @@ function Buy() {
     catch (e) { say(e.message, 'bad') }
     setBusy(false)
   }
-  const addSup = async () => { try { const s = await api('/suppliers', { method: 'POST', body: { name: newSup.trim() } }); setNewSup(''); await sup.reload(); setSid(String(s.id)) } catch (e) { say(e.message, 'bad') } }
   return (<div className="space-y-3">
-    <Seg value={kind} onChange={setKind} options={[['regular', 'شراء عادي'], ['special', 'فاتورة شراء خاصة']]} />
     {kind === 'special' && <Card className="p-3 text-sm text-mute">الشراء الخاص بيدخل المخزن الرئيسي ويظهر في كارت «الشراء الخاص». فوق حد معيّن بيحتاج اعتماد الإدارة العامة.</Card>}
-    <Select label="المورد" value={sid} onChange={(e) => setSid(e.target.value)}><option value="">اختار مورد</option>{(sup.data || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>
-    <div className="flex gap-2 items-end"><div className="flex-1"><Field label="مورد جديد" value={newSup} onChange={(e) => setNewSup(e.target.value)} /></div><Btn kind="ghost" className="mb-3" disabled={newSup.trim().length < 2} onClick={addSup}>إضافة</Btn></div>
-    <ProductLines products={P} lines={lines} setLines={setLines} priceLabel="سعر الشراء" hint={(p) => `التكلفة الحالية ${fmt(p.cost_c ?? 0)}`} />
+    <Select label="المورد" value={sid} onChange={(e) => { setSid(e.target.value); setLines({}) }}><option value="">اختار مورد</option>{(sup.data || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>
+    {sid && !sp.loading && !mine && <Card className="p-3 text-sm text-warn">المورد ده لسه مالوش أصناف متسجّلة. الإدارة بتضيفها من «الأصناف ← الموردين». لحد وقتها بتظهر كل الأصناف.</Card>}
+    {mine && <Card className="p-3 text-sm text-mute">بتظهر أصناف المورد ده بس، وسعر الشراء المتسجّل منه. لو غيّرت السعر بيتسجّل تنبيه للإدارة.</Card>}
+    <ProductLines products={P} lines={lines} setLines={setLines} priceLabel="سعر الشراء" hint={(p) => (mine ? `سعر المورد ${fmt(p.cost_c ?? 0)}` : `التكلفة الحالية ${fmt(p.cost_c ?? 0)}`)} />
     <Card className="p-3 space-y-2"><div className="flex justify-between"><span>الإجمالي</span><b>{egp(total)}</b></div>
       <Field label="المدفوع للمورد" inputMode="decimal" value={paidS} onChange={(e) => setPaidS(e.target.value)} />
       <div className="flex justify-between text-sm"><span className="text-mute">المتبقي للمورد</span><b className="text-warn">{egp(Math.max(total - (paid ?? 0), 0))}</b></div>

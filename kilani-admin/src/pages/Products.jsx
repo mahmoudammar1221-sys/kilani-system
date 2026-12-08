@@ -2,15 +2,16 @@ import React, { useMemo, useState } from 'react'
 import { useGet } from '../lib/hooks.js'
 import { api } from '../lib/api.js'
 import { egp, fmt, parseEgp } from '../lib/money.js'
-import { Btn, Card, Chip, Field, Select, Sheet } from '../ui.jsx'
+import { Btn, Card, Chip, Field, Select, Seg, Sheet } from '../ui.jsx'
 import { useApp } from '../store.jsx'
+import Suppliers from './Suppliers.jsx'
 
 const UNIT = { piece: 'قطعة', bag: 'كيس', tray: 'طبق / وزن' }
 const EMPTY = { name: '', category_id: '', unit_type: 'piece', pieces: '', weight_g: '', cost: '', price: '', perishable: false, min_stock: '0', visible_sales: true, visible_buy: true, visible_reps: true, active: true }
 const toForm = (p) => ({ name: p.name, category_id: String(p.category_id), unit_type: p.unit_type, pieces: p.pieces ?? '', weight_g: p.weight_g ?? '', cost: fmt(p.cost_c ?? 0), price: fmt(p.price_c), perishable: p.perishable, min_stock: String(p.min_stock), visible_sales: p.visible_sales, visible_buy: p.visible_buy, visible_reps: p.visible_reps, active: p.active })
 const Check = ({ label, ...p }) => <label className="flex items-center gap-2 py-1"><input type="checkbox" className="w-5 h-5 accent-[var(--brand)]" {...p} />{label}</label>
 
-export default function Products() {
+function ProductsTab() {
   const { say } = useApp()
   const pr = useGet('/products', { include_inactive: true }), cats = useGet('/categories'), st = useGet('/stock/main')
   const [q, setQ] = useState(''), [sheet, setSheet] = useState(null), [f, setF] = useState(EMPTY), [newCat, setNewCat] = useState(''), [busy, setBusy] = useState(false)
@@ -78,4 +79,11 @@ export default function Products() {
           <p className="text-[11px] text-mute mt-2">تعديل الأسعار مبيأثرش على الفواتير القديمة. صنف جديد مش هيظهر للمندوب غير لما تضيفه لمنطقته.</p>
         </form></Sheet>
     </div>)
+}
+
+// الأصناف + الموردين (الموردين وأسعار الشراء منهم بتتحكم فيها الإدارة العامة هنا)
+export default function Products() {
+  const [tab, setTab] = React.useState('items')
+  return (<div><div className="px-3 pt-3"><Seg value={tab} onChange={setTab} options={[['items', '📦 الأصناف'], ['sup', '🏭 الموردين وأسعار الشراء']]} /></div>
+    {tab === 'items' ? <ProductsTab /> : <Suppliers />}</div>)
 }

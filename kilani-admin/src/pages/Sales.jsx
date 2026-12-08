@@ -7,20 +7,22 @@ import { useApp } from '../store.jsx'
 import ProductLines, { toLines } from '../components/ProductLines.jsx'
 
 export default function Sales() {
+  const { scope } = useApp(), sp = scope === 'special'
   const [tab, setTab] = useState('inv')
-  return (<div className="p-3 pb-24"><div className="mb-3 overflow-x-auto"><Seg value={tab} onChange={setTab} options={[['inv', 'فواتير المناديب'], ['special', 'فاتورة بيع خاصة'], ['cust', 'العملاء'], ['days', 'تقفيل الأيام']]} /></div>
+  const opts = sp ? [['inv', 'الفواتير الخاصة'], ['special', 'فاتورة بيع خاصة'], ['cust', 'العملاء']] : [['inv', 'فواتير المناديب'], ['cust', 'العملاء'], ['days', 'تقفيل الأيام']]
+  return (<div className="p-3 pb-24"><div className="mb-3 overflow-x-auto"><Seg value={tab} onChange={setTab} options={opts} /></div>
     {tab === 'inv' && <Invoices />}{tab === 'special' && <SpecialSale />}{tab === 'cust' && <Customers />}{tab === 'days' && <Days division="sales" />}</div>)
 }
 
 function Invoices() {
   const { say } = useApp()
-  const [day, setDay] = useState(todayStr()), [kind, setKind] = useState('')
-  const inv = useGet('/invoices', { day, kind: kind || undefined }), reps = useGet('/reps'), cust = useGet('/customers')
+  const { scope } = useApp(), kind = scope === 'special' ? 'special' : 'sales'
+  const [day, setDay] = useState(todayStr())
+  const inv = useGet('/invoices', { day, kind }), reps = useGet('/reps'), cust = useGet('/customers')
   const rn = useMemo(() => Object.fromEntries((reps.data || []).map((r) => [r.id, r.name])), [reps.data])
   const cn = useMemo(() => Object.fromEntries((cust.data || []).map((c) => [c.id, c.name])), [cust.data])
   const rows = (inv.data || []).map((i) => [i.no, i.kind === 'special' ? <Chip tone="brand">خاصة</Chip> : rn[i.rep_id] || '—', cn[i.customer_id] || i.customer_id, egp(i.gross_c), i.ret_deduct_c + i.ret_replace_c ? egp(i.ret_deduct_c + i.ret_replace_c) : '—', i.gift_value_c ? <Chip tone="warn">{egp(i.gift_value_c)}</Chip> : '—', egp(i.paid_c), i.carry_over_c ? <span className="text-bad">{egp(i.carry_over_c)}</span> : '—', i.loc_ok === false ? <Chip tone="bad">لوكيشن مختلف ({i.dist_m} م)</Chip> : i.loc_ok ? <Chip tone="ok">مظبوط</Chip> : '—'])
   return (<div className="space-y-3"><div className="flex flex-wrap gap-2 items-center"><input type="date" value={day} onChange={(e) => setDay(e.target.value)} className="rounded-xl bg-card2 border border-line px-3 py-1.5 text-sm" />
-    <Seg value={kind} onChange={setKind} options={[['', 'الكل'], ['sales', 'المناديب'], ['special', 'الخاصة']]} />
     <Btn kind="ghost" className="!py-1.5" onClick={() => download('/reports/export/sales', { month: day.slice(0, 7) }, `sales-${day.slice(0, 7)}.xlsx`).catch((e) => say(e.message, 'bad'))}>📥 Excel الشهر</Btn></div>
     <Table head={['الرقم', 'المندوب', 'العميل', 'الإجمالي', 'مرتجع', 'هدايا', 'المدفوع', 'المرحّل', 'اللوكيشن']} rows={rows} empty="مفيش فواتير في اليوم ده" /></div>)
 }

@@ -90,7 +90,8 @@ function Unlock({ open, onClose, onDone }) {
 }
 
 export default function Home({ go }) {
-  const [mode, setMode] = useState('month'), [scope, setScope] = useState('all'), [day, setDay] = useState(todayStr()), [open, setOpen] = useState(null), [alt, setAlt] = useState(false), [ul, setUl] = useState(false)
+  const { scope } = useApp()
+  const [mode, setMode] = useState('month'), [day, setDay] = useState(todayStr()), [open, setOpen] = useState(null), [alt, setAlt] = useState(false), [ul, setUl] = useState(false)
   const q = { mode, day, scope }
   const d = useGet('/reports/dashboard', q), sp = useGet('/reports/special', { mode, day }, scope !== 'regular')
   const D = d.data
@@ -101,7 +102,6 @@ export default function Home({ go }) {
       <div className="sticky top-0 z-10 -mx-3 px-3 py-2 bg-bg/95 backdrop-blur flex flex-wrap gap-2 items-center">
         <Seg value={mode} onChange={setMode} options={[['day', 'يوم'], ['month', 'شهر'], ['year', 'سنة']]} />
         <input type="date" value={day} onChange={(e) => setDay(e.target.value)} className="rounded-xl bg-card2 border border-line px-3 py-1.5 text-sm" />
-        <Seg value={scope} onChange={setScope} options={[['all', 'الكل'], ['regular', 'الشغل العادي'], ['special', 'الشغل الخاص']]} />
       </div>
       <Setup go={go} />
       {d.err && <p className="text-bad">{d.err}</p>}

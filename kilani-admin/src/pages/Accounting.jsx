@@ -9,8 +9,11 @@ import { Days } from './Sales.jsx'
 const CATS = ['بنزين', 'صيانة عربيات', 'سلف', 'تالف', 'تغليف', 'عمولات', 'إيجار', 'مرتبات', 'كهرباء', 'مياه', 'نت وتليفونات', 'أخرى']
 
 export default function Accounting() {
-  const [tab, setTab] = useState('cash')
-  return (<div className="p-3 pb-24"><div className="mb-3 overflow-x-auto"><Seg value={tab} onChange={setTab} options={[['cash', 'الخزينة والمصروفات'], ['fixed', 'المصاريف الثابتة'], ['special', 'تكاليف خاصة'], ['tb', 'ميزان المراجعة'], ['jr', 'اليومية'], ['an', 'تنبيهات التلاعب'], ['dd', 'ختم المبيعات'], ['db', 'ختم المشتريات']]} /></div>
+  const { scope } = useApp(), sp = scope === 'special'
+  const [tab, setTab] = useState(sp ? 'special' : 'cash')
+  const all = [['cash', 'الخزينة والمصروفات'], ['fixed', 'المصاريف الثابتة'], ['special', 'تكاليف خاصة'], ['tb', 'ميزان المراجعة'], ['jr', 'اليومية'], ['an', 'تنبيهات التلاعب'], ['dd', 'ختم المبيعات'], ['db', 'ختم المشتريات']]
+  const opts = all.filter(([k]) => (sp ? ['special', 'an'] : ['cash', 'fixed', 'tb', 'jr', 'an', 'dd', 'db']).includes(k))
+  return (<div className="p-3 pb-24"><div className="mb-3 overflow-x-auto"><Seg value={tab} onChange={setTab} options={opts} /></div>
     {tab === 'cash' && <Treasury />}{tab === 'fixed' && <Fixed />}{tab === 'special' && <SpecialCosts />}{tab === 'tb' && <TB />}{tab === 'jr' && <Journal />}{tab === 'an' && <Anomalies />}{tab === 'dd' && <Days division="sales" />}{tab === 'db' && <Days division="buy" />}</div>)
 }
 
