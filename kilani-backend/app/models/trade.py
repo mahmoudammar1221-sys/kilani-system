@@ -102,6 +102,15 @@ class Supplier(Base):
     balance_c: Mapped[int] = mapped_column(Money, default=0)   # المتبقي للمورد
 
 
+class SupplierProduct(Base):
+    """أصناف كل مورد وسعر الشراء منه (الصنف الواحد ممكن يتورّد من أكتر من مورد بأسعار مختلفة)."""
+    __tablename__ = "supplier_products"
+    supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id", ondelete="CASCADE"), primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)
+    cost_c: Mapped[int] = mapped_column(Money)
+    __table_args__ = (CheckConstraint("cost_c >= 0", name="ck_sp_cost"),)
+
+
 class Purchase(Base):
     __tablename__ = "purchases"
     id: Mapped[int] = mapped_column(primary_key=True)

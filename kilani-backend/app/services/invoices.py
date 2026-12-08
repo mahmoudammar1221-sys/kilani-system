@@ -7,8 +7,9 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..models import (Approval, Customer, Invoice, InvoiceLine, Product, RepDayClose, StockMovement, User, invoice_seq)
 from ..schemas import InvoiceIn
-from ..util import today_cairo
-from . import accounting_rules as acc, catalog, ledger, stock, audit
+from datetime import datetime
+from ..util import today_cairo, CAIRO
+from . import accounting_rules as acc, catalog, ledger, stock, audit, watch
 from .anomaly_rules import haversine_m
 from .invoice_calc import InvoiceError, Line, compute_invoice, limit_flags
 
@@ -162,6 +163,20 @@ def create_or_edit(db: Session, user: User, d: InvoiceIn, invoice_id: int | None
         for f in limit_flags(sale_checks, gift_val, price_limit_pct=r.price_limit_pct, gift_limit_c=r.gift_limit_c):
             db.add(Approval(division="sales", kind="تجاوز حد", ref_type="invoice", ref_id=inv.id,
                             text=f"{f} — {cust.name} ({inv.no})", requested_by=user.id))
-    audit.log(db, user, "invoice.edit" if inv.edited else "invoice.create", "invoice", inv.id, no=inv.no, total=res.total_due_c, loc_ok=loc_ok)
+    audit.log(db, user, "invoice.edit" if inv.edited else "invoice.create", "invoice", inv.id, no=inv.no, total=res.total_due_c, loc_ok=loc_ok, cust=cust.name)
+    # رقابة تلقائية
+    if inv.edited:
+        watch.flag(db, user, "invoice_edited", "mid", "invoice", inv.id, f"{user.name} عدّل الفاتورة {inv.no} ({cust.name}) بعد تسجيلها")
+    if loc_ok is False:
+        watch.flag(db, user, "loc_far", "mid", "invoice", inv.id, f"{user.name} فوّتر «{cust.name}» من مكان بعيد {dist} م عن المحل ({inv.no})")
+    if not special:
+        if res.gross_c > 0 and (res.ret_deduct_c + res.ret_replace_c) * 100 > res.gross_c * 30:
+            watch.flag(db, user, "high_returns", "mid", "invoice", inv.id, f"مرتجع كبير في فاتورة {inv.no} ({cust.name}): أكتر من 30% من قيمة البيع")
+        below = [ln for ln in lines if ln.kind == "sale" and ln.price_c < ln.cost_c]
+        if below:
+            watch.flag(db, user, "below_cost", "high", "invoice", inv.id, f"{user.name} باع بأقل من التكلفة في فاتورة {inv.no} ({cust.name})")
+        hr = datetime.now(CAIRO).hour
+        if hr < 6 or hr >= 23:
+            watch.flag(db, user, "off_hours", "mid", "invoice", inv.id, f"فاتورة {inv.no} اتسجّلت في وقت غير معتاد ({hr}:00) بواسطة {user.name}")
     db.flush()
     return inv, False

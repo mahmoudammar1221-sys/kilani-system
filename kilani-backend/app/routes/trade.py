@@ -5,11 +5,11 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..models import (Approval, Category, Collection, Customer, Distribution, DistributionLine, Invoice, InvoiceLine, Product,
-                      ProductList, ProductListItem, Purchase, PurchaseLine, RepReturn, RepReturnLine, Supplier, User)
+                      ProductList, ProductListItem, Purchase, PurchaseLine, RepReturn, RepReturnLine, Supplier, SupplierProduct, User)
 from ..schemas import (CollectionIn, CustomerIn, CustomerOut, DistributionIn, InvoiceIn, InvoiceOut, ListIn, PriceIn, ProductIn,
                        ProductOut, ProductPatch, PurchaseIn, PurchaseOut, RepReturnIn, SupplierIn, SupplierPayIn, SyncBatch)
 from ..security import current_user, require
-from ..services import accounting_rules as acc, audit, catalog, invoices as inv_svc, ledger, stock
+from ..services import accounting_rules as acc, audit, catalog, invoices as inv_svc, ledger, stock, watch
 from ..util import ean13, today_cairo
 
 router = APIRouter()
@@ -297,16 +297,24 @@ def receipts(rep_id: int | None = None, day: date | None = None, db: Session = D
 
 # ---------- المشتريات والموردين ----------
 @router.post("/suppliers", tags=["purchasing"])
-def add_supplier(d: SupplierIn, db: Session = Depends(get_db), u: User = Depends(require("buy"))):
-    s = Supplier(name=d.name)
+def add_supplier(d: SupplierIn, db: Session = Depends(get_db), u: User = Depends(require())):
+    """الموردين بتتحكم فيهم الإدارة العامة بس."""
+    name = d.name.strip()
+    if len(name) < 2:
+        raise HTTPException(422, "اكتب اسم المورد")
+    if db.scalar(select(Supplier.id).where(Supplier.name == name)):
+        raise HTTPException(409, "المورد ده موجود قبل كده")
+    s = Supplier(name=name)
     db.add(s)
     db.flush()
+    audit.log(db, u, "supplier.create", "supplier", s.id, name=name)
     return {"id": s.id, "name": s.name}
 
 
 @router.get("/suppliers", tags=["purchasing"])
 def suppliers(db: Session = Depends(get_db), u: User = Depends(require("buy", "acc"))):
-    return [{"id": s.id, "name": s.name, "balance_c": s.balance_c} for s in db.scalars(select(Supplier).order_by(Supplier.id))]
+    cnt = dict(db.execute(select(SupplierProduct.supplier_id, func.count(SupplierProduct.product_id)).group_by(SupplierProduct.supplier_id)).all())
+    return [{"id": s.id, "name": s.name, "balance_c": s.balance_c, "products": int(cnt.get(s.id, 0))} for s in db.scalars(select(Supplier).order_by(Supplier.id))]
 
 
 @router.post("/purchases", response_model=PurchaseOut, tags=["purchasing"])
@@ -343,7 +351,18 @@ def create_purchase(d: PurchaseIn, db: Session = Depends(get_db), u: User = Depe
     if d.kind == "special" and total > settings.special_purchase_limit_c:
         db.add(Approval(division="buy", kind="فاتورة مشتريات خاصة", ref_type="purchase", ref_id=p.id,
                         text=f"مشتريات خاصة {no} من «{sup.name}» بقيمة {total/100:,.2f} ج فوق الحد", requested_by=u.id))
-    audit.log(db, u, "purchase.create", "purchase", p.id, total=total, paid=d.paid_c)
+    audit.log(db, u, "purchase.create", "purchase", p.id, total=total, paid=d.paid_c, no=no, supplier=sup.name)
+    # رقابة: سعر الشراء لازم يطابق سعر المورد المتسجّل عند الإدارة
+    sp = {r.product_id: r.cost_c for r in db.scalars(select(SupplierProduct).where(SupplierProduct.supplier_id == sup.id))}
+    for l in d.lines:
+        pr, key = found[l.product_id], f"{p.id}:{l.product_id}"
+        if sp and l.product_id not in sp:
+            watch.flag(db, u, "buy_not_supplier", "mid", "purchase", key, f"{u.name} اشترى «{pr.name}» من «{sup.name}» وهو مش من أصناف المورد ({no})")
+        elif l.product_id in sp and l.cost_c != sp[l.product_id]:
+            sev = "high" if l.cost_c > sp[l.product_id] else "mid"
+            watch.flag(db, u, "buy_price_dev", sev, "purchase", key, f"{u.name} سجّل «{pr.name}» من «{sup.name}» بسعر {l.cost_c / 100:,.2f} بدل سعر المورد {sp[l.product_id] / 100:,.2f} ({no})")
+        elif pr.cost_c and l.cost_c > pr.cost_c * 1.15:
+            watch.flag(db, u, "buy_price_jump", "mid", "purchase", key, f"{u.name} اشترى «{pr.name}» بسعر {l.cost_c / 100:,.2f} وهو أغلى من تكلفته المعتادة {pr.cost_c / 100:,.2f} بأكتر من 15% ({no})")
     return p
 
 
