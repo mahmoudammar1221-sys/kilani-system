@@ -205,7 +205,10 @@ TOOLS = {"customer_info": t_customer_info, "product_info": t_product_info, "stoc
 
 
 def _f(name, desc, props=None, req=None):
-    return {"type": "function", "function": {"name": name, "description": desc, "parameters": {"type": "object", "properties": props or {}, "required": req or []}}}
+    params = {"type": "object", "properties": props or {}}
+    if req:
+        params["required"] = req
+    return {"type": "function", "function": {"name": name, "description": desc, "parameters": params}}
 
 
 S = {"type": "string"}
@@ -235,18 +238,36 @@ SYSTEM = """أنت «سند»، شاب مصري ابن بلد وشاطر، بت�
 لو مش فاهم كلامه اسأله سؤال قصير واحد."""
 
 
+def _why(r) -> str:
+    try:
+        m = r.json().get("error", {}).get("message", "")
+    except Exception:
+        m = r.text
+    return f"AI {r.status_code}: {str(m)[:160]}"
+
+
 def groq_chat(messages, tools=True):
     if not settings.groq_api_key:
         raise HTTPException(503, "المساعد الذكي مش متفعّل (GROQ_API_KEY مش متضاف)")
-    body = {"model": settings.groq_model, "messages": messages, "temperature": 0.3, "max_tokens": 500}
-    if tools: body.update(tools=SCHEMA, tool_choice="auto", parallel_tool_calls=False)
-    try:
-        r = httpx.post(f"{GROQ}/chat/completions", headers={"Authorization": f"Bearer {settings.groq_api_key}"}, json=body, timeout=25)
-    except httpx.HTTPError:
-        raise HTTPException(503, "مفيش اتصال بالذكاء الاصطناعي")
-    if r.status_code == 429:
-        raise HTTPException(503, "الذكاء الاصطناعي مشغول دلوقتي، جرّب كمان شوية")
-    return r
+    last = None
+    for model in dict.fromkeys([settings.groq_model, "openai/gpt-oss-120b", "llama-3.1-8b-instant"]):
+        body = {"model": model, "messages": messages, "temperature": 0.3, "max_tokens": 600}
+        if "gpt-oss" in model:
+            body["reasoning_effort"] = "low"
+        if tools:
+            body.update(tools=SCHEMA, tool_choice="auto")
+        try:
+            r = httpx.post(f"{GROQ}/chat/completions", headers={"Authorization": f"Bearer {settings.groq_api_key}"}, json=body, timeout=25)
+        except httpx.HTTPError:
+            raise HTTPException(503, "مفيش اتصال بالذكاء الاصطناعي")
+        if r.status_code == 429:
+            raise HTTPException(503, "الذكاء الاصطناعي مشغول دلوقتي، جرّب كمان شوية")
+        if r.status_code == 200 or r.status_code in (401, 403):
+            return r
+        last = r
+        if r.status_code not in (400, 404):
+            break
+    return last
 
 
 def clean(s: str) -> str:
@@ -269,14 +290,11 @@ def ask(d: AskIn, db: Session = Depends(get_db), u: User = Depends(require("rep"
         if h.get("role") in ("user", "assistant") and isinstance(h.get("content"), str):
             msgs.append({"role": h["role"], "content": h["content"][:500]})
     msgs.append({"role": "user", "content": d.text})
-    reply, retried = "", False
+    reply = ""
     for _ in range(5):
         r = groq_chat(msgs)
-        if r.status_code == 400 and not retried:      # أحياناً الموديل بيولّد استدعاء أداة غلط: نجرب مرة كمان
-            retried = True
-            continue
         if r.status_code != 200:
-            raise HTTPException(503, "الذكاء الاصطناعي مش بيرد دلوقتي")
+            raise HTTPException(503, _why(r))
         m = r.json()["choices"][0]["message"]
         calls = m.get("tool_calls")
         if not calls:
@@ -350,7 +368,7 @@ async def stt(request: Request, db: Session = Depends(get_db), u: User = Depends
     if r.status_code == 429:
         raise HTTPException(503, "خدمة الصوت مشغولة، جرّب كمان شوية")
     if r.status_code != 200:
-        raise HTTPException(503, "خدمة الصوت مش بترد")
+        raise HTTPException(503, "خدمة الصوت " + _why(r))
     return {"text": (r.json().get("text") or "").strip()}
 
 
