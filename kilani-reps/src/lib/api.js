@@ -19,6 +19,11 @@ export async function api(path, { method = 'GET', body, query } = {}) {
   }
   return j
 }
+// طلب POST بجسم خام (صوت) — بيرجّع Response كامل
+export async function raw(path, { body, type = 'application/octet-stream' } = {}) {
+  try { return await fetch(`${BASE}/api${path}`, { method: 'POST', headers: { 'Content-Type': type, ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body }) }
+  catch { throw new ApiError(0, 'مفيش اتصال بالسيرفر') }
+}
 export const deviceId = () => { try { let d = localStorage.getItem('kl_dev'); if (!d) { d = crypto.randomUUID(); localStorage.setItem('kl_dev', d) } return d } catch { return 'web' } }
 
 export const serverUrl = () => BASE || '(نفس الدومين — VITE_API_URL مش مضبوط!)'
