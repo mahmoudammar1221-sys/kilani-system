@@ -54,7 +54,7 @@ export default function Assistant({ onInvoice, onTab }) {
       // وضع بسيط (من غير ذكاء اصطناعي): قواعد محلية
       const r = understand(text, { products: app.products, customers: app.customers, stock: app.stock, today: app.today, held: held.current })
       held.current = r.held || null
-      setLog((l) => [...l, { bot: r.reply, simple: true }]); setPhase('speak'); await browserSpeak(r.reply); setPhase('idle')
+      setLog((l) => [...l, { bot: r.reply, simple: true, why: e.message }]); setPhase('speak'); await browserSpeak(r.reply); setPhase('idle')
       const a = r.action
       if (a?.type === 'navigate') window.open(`https://www.google.com/maps/dir/?api=1&destination=${a.customer.lat},${a.customer.lng}&travelmode=driving`, '_blank')
       if (a?.type === 'tab') { onTab(a.tab); close() }
@@ -91,7 +91,7 @@ export default function Assistant({ onInvoice, onTab }) {
         {!log.length && <div className="text-center text-mute py-6"><p className="text-lg font-bold text-ink mb-3">اتكلم عادي، أي حاجة، وأنا أنفّذ</p>
           <div className="space-y-2">{EXAMPLES.map((e) => <button key={e} onClick={() => handle(e)} className="block w-full rounded-2xl bg-card border border-line p-3 text-base text-right">🗣️ {e}</button>)}</div></div>}
         {log.map((m, i) => m.me ? <div key={i} className="max-w-[85%] mr-auto rounded-2xl bg-brand text-brand-ink px-4 py-3 text-lg">{m.me}</div>
-          : <div key={i} className="max-w-[90%] rounded-2xl bg-card border border-line px-4 py-3 text-lg leading-relaxed">{m.bot}{m.simple && <span className="block text-[11px] text-mute mt-1">وضع بسيط</span>}</div>)}
+          : <div key={i} className="max-w-[90%] rounded-2xl bg-card border border-line px-4 py-3 text-lg leading-relaxed">{m.bot}{m.simple && <span className="block text-[11px] text-mute mt-1">وضع بسيط{m.why ? ' — السبب: ' + m.why : ''}</span>}</div>)}
         <div ref={endRef} /></div>
       <div className="p-3 border-t border-line safe-b space-y-2">
         {pend && <div className="grid grid-cols-2 gap-2"><button onClick={() => confirm(true)} className="py-5 rounded-3xl bg-ok text-white text-xl font-extrabold">✅ أيوه، سجّل</button><button onClick={() => confirm(false)} className="py-5 rounded-3xl bg-bad text-white text-xl font-extrabold">❌ لأ</button></div>}
