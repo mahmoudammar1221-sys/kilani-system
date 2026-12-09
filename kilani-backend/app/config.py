@@ -27,6 +27,10 @@ class Settings:
     special_purchase_limit_c: int = int(os.getenv("SPECIAL_PURCHASE_LIMIT_C", "5000000"))  # 50,000 ج
     tracking_lost_after_min: int = int(os.getenv("TRACKING_LOST_AFTER_MIN", "10"))
     driver_expense_alert_c: int = int(os.getenv("DRIVER_EXPENSE_ALERT_C", "100000"))   # 1,000 ج: أي تكلفة عربية فوقها بتتعلّم تنبيه
+    groq_api_key: str = os.getenv("GROQ_API_KEY", "")
+    groq_model: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    groq_stt_model: str = os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo")
+    tts_voice: str = os.getenv("TTS_VOICE", "ar-EG-ShakirNeural")
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
     admin_password: str = os.getenv("ADMIN_PASSWORD", "")
 

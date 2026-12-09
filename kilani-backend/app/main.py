@@ -3,7 +3,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from .config import settings, require_secret
-from .routes import auth_admin, control, fixed, fleet, ops, profit, regions, trade
+from .routes import agent, auth_admin, control, fixed, fleet, ops, profit, regions, trade
 
 require_secret()
 app = FastAPI(title="إدارة مؤسسة الكيلاني — API", version="1.0.0",
@@ -23,7 +23,7 @@ async def unhandled(request: Request, exc: Exception):
                         status_code=500, headers={"Access-Control-Allow-Origin": o} if o and _origin_ok(o) else {})
 
 
-for r in (auth_admin.router, trade.router, control.router, regions.router, fleet.router, fixed.router, profit.router, ops.router):
+for r in (auth_admin.router, trade.router, control.router, regions.router, fleet.router, fixed.router, profit.router, ops.router, agent.router):
     app.include_router(r, prefix="/api")
 
 
