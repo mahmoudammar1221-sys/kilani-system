@@ -28,7 +28,7 @@ export async function startRecording(onStop) {
     if (now - t0 < 400) { base = Math.max(base, rms); n++; return }       // نعاير ضوضاء المكان أول ربع ثانية
     const thr = Math.max(0.035, base * 2.5)
     if (rms > thr) { spoke = true; silentSince = 0 }
-    else if (spoke) { if (!silentSince) silentSince = now; else if (now - silentSince > 1300) finish() }
+    else if (spoke) { if (!silentSince) silentSince = now; else if (now - silentSince > 900) finish() }
     if (!spoke && now - t0 > 8000) finish()
     if (now - t0 > 25000) finish()
   }, 80)
@@ -48,16 +48,16 @@ export function browserSpeak(text) {
   })
 }
 
-// صوت السيرفر (شاب مصري)؛ لو فشل بنرجع لصوت المتصفح
-export async function speakServer(text) {
-  try {
-    const r = await raw('/agent/tts', { body: JSON.stringify({ text }), type: 'application/json' })
-    if (!r.ok) throw new Error('tts')
-    const url = URL.createObjectURL(await r.blob())
-    await new Promise((res, rej) => { el = el || new Audio(); el.onended = () => res(); el.onerror = () => rej(); el.src = url; el.play().catch(rej) })
-    URL.revokeObjectURL(url)
-  } catch { await browserSpeak(text) }
+// تشغيل صوت جاي من السيرفر (base64 mp3). مفيش صوت بديل: لو مفيش صوت بنكتفي بالنص عشان الصوت يفضل واحد (شاب مصري)
+export function playB64(b64) {
+  return new Promise((res) => {
+    if (!b64) return res()
+    try { el = el || new Audio(); el.onended = () => res(); el.onerror = () => res(); el.src = 'data:audio/mpeg;base64,' + b64; el.play().catch(() => res()) } catch { res() }
+  })
 }
+export const warm = () => { try { fetch((import.meta.env?.VITE_API_URL || '').replace(/\/$/, '') + '/api/agent/warm').catch(() => {}) } catch {} }
+const b64json = (o) => { try { return btoa(unescape(encodeURIComponent(JSON.stringify(o)))) } catch { return '' } }
+export const voiceCall = (blob, history) => raw('/agent/voice', { body: blob, type: blob.type, headers: { 'X-History': b64json(history || []) } })
 
 const YES = ['ايوه', 'ايوا', 'اه', 'تمام', 'ماشي', 'سجل', 'سجلها', 'سجله', 'نفذ', 'نفذها', 'احفظ', 'احفظها', 'يلا', 'اوكي', 'اكيد', 'صح', 'مظبوط', 'اعمل', 'ok', 'اوك'].map(norm)
 const NO = ['لا', 'لأ', 'الغي', 'الغيها', 'الغيه', 'سيبك', 'وقف', 'بلاش', 'لغي', 'لاء'].map(norm)
