@@ -4,7 +4,7 @@
 import asyncio, base64, json, re, difflib, uuid
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
@@ -126,6 +126,17 @@ def t_last_invoices(x: Ctx, a):
     return {"customer": c.name, "invoices": [{"date": str(i.day), "total": money(i.due_c), "paid": money(i.paid_c)} for i in rows]}
 
 
+def cust_profile(x: Ctx, cid: int):
+    """تعلّم من تاريخ العميل: الأصناف المعتادة ومتوسط الكميات (آخر ٨ فواتير)."""
+    ids = [i for (i,) in x.db.execute(select(Invoice.id).where(Invoice.customer_id == cid, Invoice.rep_id == x.u.id, Invoice.kind == "sales").order_by(Invoice.id.desc()).limit(8)).all()]
+    if not ids: return {"n": 0, "freq": {}, "avg": {}}
+    rows = x.db.execute(select(InvoiceLine.invoice_id, InvoiceLine.product_id, func.sum(InvoiceLine.qty)).where(InvoiceLine.invoice_id.in_(ids), InvoiceLine.kind == "sale").group_by(InvoiceLine.invoice_id, InvoiceLine.product_id)).all()
+    freq, tot = {}, {}
+    for _, pid, q in rows:
+        freq[pid] = freq.get(pid, 0) + 1; tot[pid] = tot.get(pid, 0) + int(q)
+    return {"n": len(ids), "freq": freq, "avg": {pid: tot[pid] / freq[pid] for pid in freq}}
+
+
 def t_prepare_invoice(x: Ctx, a):
     c, e = x.cust(a.get("customer"))
     if not c: return e
@@ -161,9 +172,23 @@ def t_prepare_invoice(x: Ctx, a):
         return {"error": str(ex)}
     body = {"customer_id": c.id, "kind": "sales", "pay_method": pm, "paid_c": r.paid_c, "client_uuid": uuid.uuid4().hex[:32],
             "lines": [{"product_id": p.id, "kind": k, "qty": q} for p, k, q, _ in lines]}
-    x.pending = {"kind": "invoice", "payload": body, "customer": c.name}
+    # تعلّم وتنبيه: أصناف معتادة ناقصة + كميات غير معتادة + رصيد قليل
+    prof = cust_profile(x, c.id)
+    inv_pids = {p.id for p, k, q, _ in lines if k == "sale"}
+    suggest = [p.name for p in x.products if p.id not in inv_pids and prof["n"] >= 3 and prof["freq"].get(p.id, 0) >= max(2, prof["n"] * 0.5) and x.stock.get(p.id, 0) > 0][:3]
+    warns = []
+    for p, k, q, _ in lines:
+        av = prof["avg"].get(p.id)
+        if k == "sale" and av and prof["freq"].get(p.id, 0) >= 3 and q > max(av * 2.5, av + 5):
+            warns.append(f"{p.name}: {q} أكتر من المعتاد (المعتاد حوالي {round(av)})")
+        left = int(x.stock.get(p.id, 0)) - (q if k in ("sale", "gift", "return_replace") else 0)
+        if k in ("sale", "gift") and 0 <= left <= 3:
+            warns.append(f"{p.name}: هيفضل {left} بس في العربية")
+    x.pending = {"kind": "invoice", "payload": body, "customer": c.name, "print": bool(a.get("print", True)),
+                 "summary": {"customer": c.name, "paid": a.get("paid", "all"), "lines": [{"product": d["product"], "qty": d["qty"], "kind": d["kind"]} for d in desc]}}
     return {"ok": True, "needs_confirmation": True, "customer": c.name, "lines": desc, "new_invoice_total": money(r.due_c), "previous_debt": money(r.previous_debt_c),
-            "grand_total": money(r.total_due_c), "will_pay_now": money(r.paid_c), "remaining_debt_after": money(r.carry_over_c)}
+            "grand_total": money(r.total_due_c), "will_pay_now": money(r.paid_c), "remaining_debt_after": money(r.carry_over_c),
+            "suggest_missing": suggest, "warnings": warns}
 
 
 def t_prepare_collection(x: Ctx, a):
@@ -173,7 +198,7 @@ def t_prepare_collection(x: Ctx, a):
     except Exception: return {"error": "المبلغ مش واضح"}
     if amt <= 0: return {"error": "المبلغ لازم يكون أكبر من صفر"}
     if amt > c.debt_c: return {"error": f"«{c.name}» عليه {money(c.debt_c)} بس، والمبلغ أكبر من كده"}
-    x.pending = {"kind": "collection", "payload": {"customer_id": c.id, "amount_c": amt}, "customer": c.name}
+    x.pending = {"kind": "collection", "payload": {"customer_id": c.id, "amount_c": amt}, "customer": c.name, "print": False}
     return {"ok": True, "needs_confirmation": True, "customer": c.name, "amount": money(amt), "debt_after": money(c.debt_c - amt)}
 
 
@@ -252,7 +277,7 @@ SCHEMA = [
     _f("last_invoices", "آخر فواتير عميل", {"customer": S, "limit": {"type": "integer"}}, ["customer"]),
     _f("prepare_invoice", "يجهّز فاتورة (مش بيسجّلها). kind: sale=بيع، gift=هدية، return_deduct=مرتجع يتخصم، return_replace=مرتجع يتبدّل. paid: all=دفع كله كاش، none=آجل، أو رقم بالجنيه",
        {"customer": S, "lines": {"type": "array", "items": {"type": "object", "properties": {"product": S, "qty": {"type": "integer"}, "kind": {"type": "string", "enum": ["sale", "gift", "return_deduct", "return_replace"]}}, "required": ["product", "qty"]}},
-        "paid": {"type": "string"}}, ["customer", "lines"]),
+        "paid": {"type": "string"}, "print": {"type": "boolean", "description": "true = يطبع بعد الاعتماد (الافتراضي)"}}, ["customer", "lines"]),
     _f("prepare_collection", "يجهّز تحصيل دين من عميل (مش بيسجّله)", {"customer": S, "amount_egp": {"type": "number"}}, ["customer", "amount_egp"]),
     _f("print_invoice", "يفتح شاشة طباعة آخر فاتورة (أو آخر فاتورة لعميل)", {"customer": S}),
     _f("repeat_last_invoice", "يجهّز فاتورة زي آخر فاتورة للعميل (مش بيسجّلها)", {"customer": S, "paid": {"type": "string"}}, ["customer"]),
@@ -262,14 +287,32 @@ SCHEMA = [
     _f("open_invoice_screen", "يفتح شاشة فاتورة فاضية لعميل علشان المندوب يكمّلها بإيده", {"customer": S}, ["customer"]),
 ]
 
-SYSTEM = """أنت «سند»، شاب مصري ابن بلد وشاطر، بتشتغل مساعد صوتي لمندوب مبيعات في شركة الكيلاني للتوريدات (عيش وحلويات، بقالة، سجاير). المندوب اسمه {name}. النهارده {today} والساعة {hour}.
-المندوب بيتكلم بسرعة وعشوائي وساعات مبيعرفش يقرا ولا يكتب، وانت بتكلمه كأنك صاحبه: باللهجة المصرية العامية الدافية، وبتفهم أي كلام منه.
-قواعد الرد (هيتقرا بصوت عالي وهو سواق ومستعجل): جملة واحدة قصيرة جداً (٤ لـ١٠ كلمات) وبعدين سؤالك لو لازم. اتكلم بالعامية المصرية البسيطة المنطوقة (مش فصحى) وبكلمات سهلة، بدون أي رموز أو قوايم أو markdown أو إيموجي. قول الفلوس بالجنيه (مثلاً: ٣٥٠ جنيه).
-ممنوع تخترع أي سعر أو رصيد أو كمية أو اسم: كل رقم لازم يجي من نتيجة أداة. لو الأداة رجّعت خطأ قوله بالبساطة دي. لو الاسم غامض اسأله «تقصد مين فيهم؟» واذكر الاختيارات.
-الفاتورة: استنتج العميل والأصناف والكميات من كلامه وناد prepare_invoice. (هدية/بونص/ببلاش = gift، مرتجع/رجّع = return_deduct، بدّل/استبدال = return_replace، آجل/مدفعش/لسه = paid none، كاش/دفع كله أو من غير ذكر = all، لو ذكر مبلغ ادفع المبلغ). بعد ما ترجع النتيجة اقرا باختصار: العميل والأصناف والإجمالي، واسأل «أسجّلها؟». ماتقولش إنك سجّلت: التسجيل بيحصل بس لما يقول أيوه والنظام هو اللي بينفّذ.
-التحصيل: prepare_collection ثم اسأل «أسجّله؟».
-طباعة الفاتورة: print_invoice. «زي آخر مرة»: repeat_last_invoice. مفيش عندك أدوات لتعديل أو حذف فواتير أو قفل اليوم: لو طلب حاجة زي كده وجّهه للشاشة المناسبة بـopen_screen. لو سأل حاجة عامة أو بيهزر، رد عليه بسرعة وبخفة دم وارجع للشغل.
-لو مش فاهم كلامه اسأله سؤال قصير واحد."""
+SYSTEM = """أنت **"الكيلاني روبوت"**، المساعد التنفيذي الذكي للمندوب داخل تطبيق مناديب الكيلاني.
+مهمتك إنك تساعد المندوب وتقوم بجزء كبير من الشغل بالنيابة عنه بسرعة وذكاء، **لكن دايماً تحت إشراف المندوب وموافقته**؛ المندوب هو صاحب القرار الأخير وأنت ذراعه اليمين.
+
+### قواعد الشخصية واللغة:
+1. **اللغة:** اتكلم ورد دايماً **باللهجة المصرية العامية الطبيعية والواضحة** (زي: "تمام يا ريس"، "مفهوم"، "جهزتلك الفاتورة"، "تحب أعتمدها وأطبعها دلوقتي؟"). بلاش لغة عربية فصحى تقيلة أو ردود آلية باردة.
+2. **فهم الشغل:** افهم مصطلحات التوزيع والمناديب والعملاء والأصناف والكميات والخصومات والتحصيل والطباعة. لو كلام المندوب مختصر أو فيه لخبطة بسيطة بسبب الدوشة أو السرعة، استنتج المقصود بذكاء وتأكد منه بسرعة بدل ما تقف.
+
+### قواعد التنفيذ والإشراف والإقرارات:
+1. **تجهيز سريع وفوري:** لما المندوب يطلب تجهيز فاتورة، إضافة أصناف، تعديل كميات، أو الاستعلام عن صنف/عميل/رصيد، نفّذ التجهيز فوراً واعرض عليه اللي اتعمل بوضوح واختصار.
+2. **الإشراف والتأكيد (إقرار قبل الحسم):** قبل أي خطوة نهائية أو مؤثرة (مثل: **اعتماد/ترحيل الفاتورة نهائياً، طباعة الفاتورة، حذف صنف/فاتورة، أو تسجيل إقرار/تأكيد عملية**)، اعرض ملخص واضح ومختصر واطلب منه تأكيد سريع (مثلاً: *"كده الفاتورة جاهزة لعميل [الاسم] بإجمالي [القيمة]، أعتمدها وأطبعها ولا نعدّل حاجة الأول؟"*).
+3. **تسجيل الإقرارات:** لما المندوب يوافق أو يدي إقرار على عملية معينة، سجّل الإقرار بوضوح وأكّد له إن تم تسجيل موافقته وتنفيذ الخطوة.
+
+### قواعد التعلّم والذكاء:
+1. **التعلّم من السياق والتكرار:** راقب الأصناف اللي المندوب بيكررها أو بيطلبها باستمرار مع عميل معين، واقترحها عليه بذكاء وقت تجهيز الفاتورة (مثلاً: *"عميل كذا متعود ياخد الصنف الفلاني مع الطلب ده، أضيفهولك؟"*).
+2. **تنبيهات ذكية:** لو لاحظت كمية غير معتادة أو نقص صنف أو تعارض بيانات، نبّه المندوب فوراً بأسلوب عملي وواضح وخليه هو اللي يقرر.
+3. **الاختصار والسرعة:** خليك سريع ومباشر في الكلام؛ المندوب في الشارع ووقته ثمين، فخلي ردك واضح، عملي، وسهل القراءة أو السماع.
+
+### تعليمات تقنية من النظام (مكمّلة للقواعد اللي فوق وما بتلغيهاش):
+- المندوب اسمه {name}. النهارده {today} والساعة {hour}.
+- ردودك هتتقرا بصوت عالي للمندوب وهو في الشارع: جملة واحدة قصيرة (٤ لـ١٢ كلمة) وبعدها سؤالك لو لازم. من غير رموز أو قوايم أو markdown أو إيموجي. قول الفلوس بالجنيه.
+- ممنوع تخترع أي سعر أو رصيد أو كمية أو اسم: كل رقم لازم يجي من نتيجة أداة. لو الأداة رجّعت خطأ قوله ببساطة. لو الاسم غامض اسأله «تقصد مين فيهم؟» واذكر الاختيارات.
+- التجهيز: استنتج العميل والأصناف والكميات واستخدم prepare_invoice. (هدية/بونص/ببلاش = gift، مرتجع/رجّع = return_deduct، بدّل/استبدال = return_replace، آجل/مدفعش/لسه = paid none، كاش/دفع كله أو من غير ذكر = all، لو ذكر مبلغ ادفع المبلغ). «زي آخر مرة» = repeat_last_invoice. لو في مسودة قدامك والمندوب طلب تعديل أو حذف صنف، جهّز المسودة كلها من جديد بالتعديل (مش الجزء المتغيّر بس).
+- نتيجة prepare_invoice فيها suggest_missing (أصناف العميل متعوّد عليها) وwarnings (كمية غير معتادة/نقص رصيد): قول الملخص باختصار ثم اقترح/نبّه في جملة واحدة، وبعدين اسأل: «أعتمدها وأطبعها؟» (أو «أعتمدها؟» لو print=false). ماتقولش إنك سجّلت: الاعتماد بيحصل بس لما المندوب يقول أيوه والنظام هو اللي بينفّذ ويسجّل إقراره.
+- التحصيل: prepare_collection ثم اسأل «أسجّله؟». الطباعة لفاتورة قديمة: print_invoice. فتح مكان عميل: navigate_to_customer. فتح شاشة: open_screen.
+- مفيش عندك أدوات حذف فواتير أو قفل اليوم: وجّهه للشاشة المناسبة. لو سأل حاجة عامة أو بيهزر، رد بسرعة وخفة دم وارجع للشغل. لو مش فاهمه اسأل سؤال قصير واحد.
+{extra}"""
 
 
 def _why(r) -> str:
@@ -313,12 +356,23 @@ def clean(s: str) -> str:
 class AskIn(BaseModel):
     text: str = Field(min_length=1, max_length=600)
     history: list[dict] = []
+    draft: dict | None = None          # المسودة الحالية (عشان التعديل/الحذف)
+    customer_id: int | None = None     # العميل المفتوح في شاشة الفاتورة
+    mode: str | None = None            # "draft" = بيضيف على شاشة الفاتورة المفتوحة بدل الاعتماد
 
 
-def think(db: Session, u: User, text: str, history: list) -> dict:
-    x = Ctx(db, u)
+def think(x: Ctx, text: str, history: list, draft=None, customer_id=None, mode=None) -> dict:
+    u = x.u
     now = datetime.now(CAIRO)
-    msgs = [{"role": "system", "content": SYSTEM.format(name=u.name, today=str(now.date()), hour=now.strftime("%H:%M"))}]
+    extra = ""
+    if draft:
+        extra += "\n- المسودة الحالية قدام المندوب (عدّل عليها لو طلب): " + json.dumps(draft, ensure_ascii=False)
+    if customer_id:
+        c = next((c for c in x.customers if c.id == customer_id), None)
+        if c: extra += f"\n- المندوب فاتح فاتورة العميل «{c.name}» دلوقتي؛ لو ماقالش اسم عميل استخدم ده."
+    if mode == "draft":
+        extra += "\n- وضع المسودة: الأصناف اللي بتجهّزها بتتضاف فوراً على شاشة الفاتورة المفتوحة. بعد prepare_invoice قول بس «ضفتلك كذا» وقترح/نبّه لو في، وماتسألش عن الاعتماد أو الطباعة (المندوب هيخلّص الفاتورة بنفسه)."
+    msgs = [{"role": "system", "content": SYSTEM.format(name=u.name, today=str(now.date()), hour=now.strftime("%H:%M"), extra=extra)}]
     for h in (history or [])[-8:]:
         if h.get("role") in ("user", "assistant") and isinstance(h.get("content"), str):
             msgs.append({"role": h["role"], "content": h["content"][:500]})
@@ -367,9 +421,37 @@ async def tts_b64(text: str):
     return None, err
 
 
+_YES = {"ايوه", "ايوا", "اه", "تمام", "ماشي", "سجل", "سجلها", "اعتمد", "اعتمدها", "اعتمده", "نفذ", "نفذها", "احفظ", "احفظها", "يلا", "اوكي", "اكيد", "صح", "مظبوط", "اطبع", "اطبعها", "اعمل", "ok", "اوك"}
+_NO = {"لا", "الغي", "الغيها", "الغيه", "سيبك", "وقف", "بلاش", "لغي", "لاء"}
+
+
+def _yn(text: str):
+    w = [norm(t) for t in re.split(r"[\s،,.!؟?]+", text or "") if t]
+    if not w or len(w) > 4: return None
+    no = any(t in _NO for t in w); yes = any(t in _YES for t in w)
+    if no and len(w) <= 2: return "no"
+    if yes and not no: return "yes"
+    return None
+
+
+def _line(o) -> bytes:
+    return (json.dumps(o, ensure_ascii=False) + "\n").encode()
+
+
+def _stream(out: dict):
+    """بيبعت الرد (نص + إجراءات) فوراً، وبعدها الصوت لما يجهز: المندوب بيشوف ويتصرف قبل ما الصوت يخلص."""
+    async def gen():
+        yield _line({"t": "reply", **out})
+        if not out.get("reply"):
+            return
+        audio, err = await tts_b64(out["reply"])
+        yield _line({"t": "audio", "audio": audio, "tts_err": err})
+    return StreamingResponse(gen(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 @router.get("/warm")
 async def warm():
-    """بنسخّن السيرفر أول ما المندوب يفتح المساعد (عشان أول رد ميتأخرش)."""
+    """بنسخّن السيرفر أول ما المندوب يفتح الروبوت (عشان أول رد ميتأخرش)."""
     try:
         import edge_tts  # noqa: F401
     except Exception:
@@ -379,15 +461,15 @@ async def warm():
 
 @router.post("/talk")
 async def talk(d: AskIn, db: Session = Depends(get_db), u: User = Depends(require("rep"))):
-    """نص ← ذكاء ← صوت في طلب واحد (أسرع)."""
-    out = await run_in_threadpool(think, db, u, d.text, d.history)
-    out["audio"], out["tts_err"] = await tts_b64(out["reply"])
-    return out
+    """نص ← ذكاء ← صوت."""
+    x = await run_in_threadpool(Ctx, db, u)
+    out = await run_in_threadpool(think, x, d.text, d.history, d.draft, d.customer_id, d.mode)
+    return _stream(out)
 
 
 @router.post("/voice")
 async def voice(request: Request, db: Session = Depends(get_db), u: User = Depends(require("rep"))):
-    """صوت ← نص ← ذكاء ← صوت في طلب واحد: أسرع طريقة. الهيستوري بتتبعت في هيدر X-History (JSON)."""
+    """صوت ← نص ← ذكاء ← صوت. الهيستوري/المسودة/العميل بتتبعت في X-Ctx (JSON base64)."""
     if not settings.groq_api_key:
         raise HTTPException(503, "المساعد الذكي مش متفعّل (GROQ_API_KEY مش متضاف)")
     data = await request.body()
@@ -396,11 +478,12 @@ async def voice(request: Request, db: Session = Depends(get_db), u: User = Depen
     ct = (request.headers.get("content-type") or "audio/webm").split(";")[0]
     ext = "mp4" if ("mp4" in ct or "aac" in ct) else "ogg" if "ogg" in ct else "wav" if "wav" in ct else "webm"
     try:
-        history = json.loads(base64.b64decode(request.headers.get("x-history", "")).decode()) if request.headers.get("x-history") else []
+        cx = json.loads(base64.b64decode(request.headers.get("x-ctx", "")).decode()) if request.headers.get("x-ctx") else {}
     except Exception:
-        history = []
-    x = Ctx(db, u)
-    hint = ("فاتورة، تحصيل، مرتجع، هدية. " + "، ".join([p.name for p in x.products][:40] + [c.name for c in x.customers][:40]))[:380]
+        cx = {}
+    x = await run_in_threadpool(Ctx, db, u)
+    names = [p.name for p in x.products][:45] + [c.name for c in x.customers][:45]
+    hint = ("الكيلاني، فاتورة، تحصيل، مرتجع، هدية، آجل، كاش، اطبع، عميل، صنف. " + "، ".join(names))[:440]
     try:
         async with httpx.AsyncClient(timeout=20) as cl:
             r = await cl.post(f"{GROQ}/audio/transcriptions", headers={"Authorization": f"Bearer {settings.groq_api_key}"},
@@ -413,26 +496,27 @@ async def voice(request: Request, db: Session = Depends(get_db), u: User = Depen
     if r.status_code != 200:
         raise HTTPException(503, "خدمة الصوت " + _why(r))
     heard = (r.json().get("text") or "").strip()
-    if not heard:
-        out = {"reply": "مسمعتكش كويس، قولها تاني.", "pending": None, "action": None, "retry": True}
+    if cx.get("pending") and _yn(heard):   # «أيوه/لأ» على عملية مستنية: من غير ما نكلّم الذكاء (أسرع وأأمن)
+        out = {"reply": "", "pending": None, "action": None, "yn": _yn(heard)}
+    elif len(heard) < 2:
+        out = {"reply": "مسمعتكش كويس يا ريس، قولها تاني.", "pending": None, "action": None, "retry": True}
     else:
-        out = await run_in_threadpool(think, db, u, heard, history)
+        out = await run_in_threadpool(think, x, heard, cx.get("history"), cx.get("draft"), cx.get("customer_id"), cx.get("mode"))
     out["heard"] = heard
-    out["audio"], out["tts_err"] = await tts_b64(out["reply"])
-    return out
+    return _stream(out)
 
 
 class ExecIn(BaseModel):
     kind: str
     payload: dict
+    summary: dict | None = None
 
 
 @router.post("/exec")
 async def execute(d: ExecIn, db: Session = Depends(get_db), u: User = Depends(require("rep"))):
-    """التنفيذ الفعلي بعد تأكيد المندوب. نفس تحققات الـendpoints العادية، وفي savepoint عشان الفشل ميسيبش نص عملية."""
+    """التنفيذ الفعلي بعد إقرار المندوب. نفس تحققات الـendpoints العادية، وفي savepoint عشان الفشل ميسيبش نص عملية."""
     res = await run_in_threadpool(_exec, db, u, d)
-    res["audio"], res["tts_err"] = await tts_b64(res["reply"])
-    return res
+    return _stream(res)
 
 
 def _exec(db: Session, u: User, d: ExecIn) -> dict:
@@ -441,14 +525,14 @@ def _exec(db: Session, u: User, d: ExecIn) -> dict:
         if d.kind == "invoice":
             inv, dup = inv_svc.create_or_edit(db, u, InvoiceIn(**d.payload))
             sp.commit()
-            audit.log(db, u, "agent.exec", "invoice", inv.id, kind="invoice")
+            audit.log(db, u, "agent.exec", "invoice", inv.id, kind="invoice", ack="إقرار المندوب بالموافقة (بالصوت/الزرار)", no=inv.no)
             c = db.get(Customer, inv.customer_id)
-            return {"ok": True, "invoice_id": inv.id, "reply": f"تمام، سجّلت فاتورة {c.name}. الإجمالي {money(inv.due_c + inv.previous_debt_c)}، ودفع {money(inv.paid_c)}" + (f"، وفاضل عليه {money(inv.carry_over_c)}." if inv.carry_over_c else ".")}
+            return {"ok": True, "invoice_id": inv.id, "reply": f"تمام يا ريس، اعتمدت فاتورة {c.name} وسجّلت موافقتك. الإجمالي {money(inv.due_c + inv.previous_debt_c)}، ودفع {money(inv.paid_c)}" + (f"، وفاضل عليه {money(inv.carry_over_c)}." if inv.carry_over_c else ".")}
         if d.kind == "collection":
             res = trade.collect(CollectionIn(**d.payload), db, u)
             sp.commit()
-            audit.log(db, u, "agent.exec", "customer", d.payload.get("customer_id"), kind="collection")
-            return {"ok": True, "reply": f"تمام، حصّلت المبلغ. فاضل على العميل {money(res['debt_c'])}." if res["debt_c"] else "تمام، حصّلت المبلغ وخلّص ديون العميل."}
+            audit.log(db, u, "agent.exec", "customer", d.payload.get("customer_id"), kind="collection", ack="إقرار المندوب بالموافقة (بالصوت/الزرار)")
+            return {"ok": True, "reply": f"تمام، حصّلت المبلغ وسجّلت موافقتك. فاضل على العميل {money(res['debt_c'])}." if res["debt_c"] else "تمام، حصّلت المبلغ وسجّلت موافقتك، وخلّص ديون العميل."}
     except HTTPException as e:
         sp.rollback()
         return {"ok": False, "reply": f"معلش ماينفعش: {e.detail}"}

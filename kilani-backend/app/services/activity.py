@@ -15,6 +15,8 @@ def describe(action: str, ref_type, ref_id, d: dict | None, who: str) -> tuple[s
         verb = "عدّل" if a == "invoice.edit" else "سجّل"
         cust = f" لـ«{d['cust']}»" if d.get("cust") else ""
         return "🧾", f"{who} {verb} فاتورة {d.get('no', '')}{cust} بإجمالي {_e(d.get('total'))}", "mid" if a == "invoice.edit" else "info"
+    if a == "agent.exec":
+        return "🤖", f"{who} اعتمد عملية ({'فاتورة' if d.get('kind') == 'invoice' else 'تحصيل'}) عن طريق الكيلاني روبوت — {d.get('ack', '')}", "info"
     if a == "collection":
         return "💵", f"{who} حصّل {_e(d.get('amount'))} من عميل", "info"
     if a == "customer.create":
