@@ -5,10 +5,11 @@ import { enqueue, uuid } from '../lib/queue.js'
 import { computeInvoice, priceDevPct, stockLeft } from '../lib/calc.js'
 import { egp, fmt, parseEgp } from '../lib/money.js'
 import { getFix, haversine, cairoToday, TOLERANCE_M } from '../lib/geo.js'
-import { parseVoice, listen, norm } from '../lib/voice.js'
+import { parseVoice, norm } from '../lib/voice.js'
 import { rank, suggest, getUsage, bumpUsage } from '../lib/search.js'
 import { Store, Chip, Btn, Sheet } from '../ui.jsx'
 import Receipt from '../components/Receipt.jsx'
+import Assistant from '../components/Assistant.jsx'
 import { iconOf, colorOf, speak, sayMoney } from '../lib/icons.js'
 
 const MODES = [['sale', 'بيع'], ['gift', 'هدية'], ['return', 'مرتجع']]
@@ -26,8 +27,8 @@ export default function Invoice({ customer: cust, onBack, prefill }) {
   const [payM, setPayM] = useState('cash'), [paidS, setPaidS] = useState('')
   const [existing, setExisting] = useState(null), [loaded, setLoaded] = useState(false)
   const [fix, setFix] = useState(null)
-  const [entry, setEntry] = useState('type'), [usage] = useState(getUsage), qRef = useRef(null)
-  const [retKind, setRetKind] = useState('return_deduct'), [search, setSearch] = useState(false), [pad, setPad] = useState(false), [last, setLast] = useState(null)
+  const [entry, setEntry] = useState('type'), [usage] = useState(() => getUsage(cust.id)), qRef = useRef(null)
+  const [retKind, setRetKind] = useState('return_deduct'), [qty, setQtyPad] = useState(null), [pad, setPad] = useState(false), [last, setLast] = useState(null)
   const [voice, setVoice] = useState(false), [busy, setBusy] = useState(false), [done, setDone] = useState(null), [editPx, setEditPx] = useState(null)
   const mul = cust.price_mul ?? 1
   const byId = useMemo(() => Object.fromEntries(products.map((p) => [p.id, p])), [products])
@@ -117,6 +118,28 @@ export default function Invoice({ customer: cust, onBack, prefill }) {
     r.flags.forEach((f) => say(f, 'bad')); if (!r.flags.length) say('تمام، راجع الأصناف'); setVoice(false)
   }
 
+  // الروبوت: المسودة الحالية للسيرفر، ورد الروبوت بيتدمج هنا (بيتحفظ أي تعديل يدوي على السعر)
+  const linesRef = useRef(lines); linesRef.current = lines
+  const payRef = useRef(null)
+  const draftCtx = useMemo(() => ({
+    customer: cust,
+    getDraft: () => linesRef.current.map((l) => ({ product: l.name, qty: l.qty, kind: l.kind })),
+    onApply: (payload, summary) => {
+      setRows((old) => {
+        const nr = {}
+        for (const l of payload.lines || []) {
+          if (!byId[l.product_id]) continue
+          const r = (nr[l.product_id] ??= {}); r[l.kind] = (r[l.kind] || 0) + l.qty
+          if (old[l.product_id]?.price_c != null) r.price_c = old[l.product_id].price_c
+        }
+        return nr
+      })
+      const pd = summary?.paid
+      if (pd === 'none') { setPayM('credit'); setPaidS('0') }
+      else if (pd != null && pd !== 'all' && pd !== '') { setPayM('custom'); setPaidS(fmt(payload.paid_c)) }
+    },
+  }), [cust, byId]) // eslint-disable-line
+
   const appliedPre = useRef(false)
   useEffect(() => { if (prefill && loaded && !appliedPre.current) { appliedPre.current = true; applyVoice(null, prefill) } }, [loaded]) // eslint-disable-line
   const save = async () => {
@@ -131,9 +154,9 @@ export default function Invoice({ customer: cust, onBack, prefill }) {
     try {
       const inv = await api(existing ? '/invoices/' + existing.id : '/invoices', { method: existing ? 'PUT' : 'POST', body })
       setDone(view(inv, { totals: { new_invoice_c: inv.due_c, previous_debt_c: inv.previous_debt_c, total_due_c: inv.due_c + inv.previous_debt_c, paid_c: inv.paid_c, carry_over_c: inv.carry_over_c } }))
-      bumpUsage(lines); load()
+      bumpUsage(lines, cust.id); load()
     } catch (e) {
-      if (e instanceof ApiError && e.status === 0 && !existing) { enqueue(body); bumpUsage(lines); setPending((n) => n + 1); setDone(view({ offline: true, created_at: new Date().toISOString() })) }
+      if (e instanceof ApiError && e.status === 0 && !existing) { enqueue(body); bumpUsage(lines, cust.id); setPending((n) => n + 1); setDone(view({ offline: true, created_at: new Date().toISOString() })) }
       else say(e.message, 'bad')   // 409 نقص مخزون / يوم مقفول ... الخ برسالة عربي من السيرفر
     }
     setBusy(false)
@@ -154,10 +177,9 @@ export default function Invoice({ customer: cust, onBack, prefill }) {
         <div className="grid grid-cols-3 gap-2 mt-2">{MODES.map(([m, t]) => <button key={m} onClick={() => setMode(m)} className={`py-3 rounded-2xl text-xl font-extrabold border-2 transition ${mode === m ? MODE_STYLE[m] + ' border-transparent scale-[1.02]' : 'border-line text-mute'}`}><span className="block text-2xl">{MODE_ICON[m]}</span>{t}</button>)}</div>
         {mode === 'return' && <div className="grid grid-cols-2 gap-2 mt-2">{[['return_deduct', 'اخصم من الفاتورة'], ['return_replace', 'بدّل بصنف جديد']].map(([x, t]) => <button key={x} onClick={() => setRetKind(x)} className={`py-3 rounded-2xl text-base font-bold border-2 ${retKind === x ? 'bg-bad/15 border-bad text-bad' : 'border-line text-mute'}`}>{t}</button>)}</div>}
         <div className="flex gap-2 mt-2">
-          <button onClick={() => setVoice(true)} className="flex-1 py-3 rounded-2xl bg-brand text-brand-ink text-lg font-extrabold">🎙️ قول الفاتورة</button>
-          {last && !existing && <button onClick={repeatLast} className="flex-1 py-3 rounded-2xl bg-card2 border border-brand text-brand text-lg font-extrabold">🔁 زي آخر مرة</button>}
-          <button onClick={() => { setSearch(!search); setTimeout(() => qRef.current?.focus(), 50) }} className={`px-4 rounded-2xl border text-2xl ${search ? 'border-brand' : 'border-line'}`}>🔍</button></div>
-        {search && <input ref={qRef} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && quickAdd()} placeholder="اكتب اسم الصنف" className="mt-2 w-full rounded-2xl bg-card2 border border-brand px-4 py-3 text-lg outline-none" />}
+          <Assistant inline draftCtx={draftCtx} />
+          {last && !existing && <button onClick={repeatLast} className="px-3 py-2 rounded-2xl bg-card2 border border-brand text-brand text-base font-extrabold">🔁 زي آخر مرة</button>}</div>
+        <input ref={qRef} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && quickAdd()} placeholder="🔍 ابحث عن صنف (بيطلع الأكتر طلباً الأول)" className="mt-2 w-full rounded-2xl bg-card2 border border-line focus:border-brand px-4 py-2.5 text-lg outline-none" />
         {lists.length > 0 && <div className="flex gap-2 mt-2 overflow-x-auto"><button onClick={() => setList(null)} className={`px-4 py-2 rounded-full text-base border ${!list ? 'border-brand text-brand font-bold' : 'border-line text-mute'}`}>الكل</button>
           {lists.map((l) => <button key={l.id} onClick={() => setList(l)} className={`px-4 py-2 rounded-full text-base whitespace-nowrap border ${list?.id === l.id ? 'border-brand text-brand font-bold' : 'border-line text-mute'}`}>{l.name}</button>)}</div>}
       </div>
@@ -179,8 +201,8 @@ export default function Invoice({ customer: cust, onBack, prefill }) {
                 <div className={`text-sm ${out ? 'text-bad font-bold' : 'text-mute'}`}>{out ? 'خلصان' : `متاح ${a}`}</div>
               </button>
               {others.length > 0 && <div className="px-2 pb-1 flex gap-1 flex-wrap justify-center">{others.map((x) => <Chip key={x} tone="brand">{x === 'sale' ? 'بيع' : KIND_T[x]} {r[x]}</Chip>)}</div>}
-              {n > 0 && <div className="absolute top-2 left-2 min-w-9 h-9 px-2 rounded-full bg-brand text-brand-ink text-xl font-extrabold grid place-items-center shadow">{n}</div>}
-              {n > 0 && <button onClick={() => setQty(p.id, k, n - 1)} className="w-full py-3 bg-card2 text-bad text-3xl font-extrabold border-t border-line">−</button>}
+              {n > 0 && <button onClick={() => setQtyPad({ pid: p.id, k })} className="absolute top-2 left-2 min-w-9 h-9 px-2 rounded-full bg-brand text-brand-ink text-xl font-extrabold grid place-items-center shadow">{n}</button>}
+              {n > 0 && <div className="grid grid-cols-2 border-t border-line"><button onClick={() => setQty(p.id, k, n - 1)} className="py-3 bg-card2 text-bad text-3xl font-extrabold">−</button><button onClick={() => tap(p)} className="py-3 bg-card2 text-ok text-3xl font-extrabold border-r border-line">+</button></div>}
               <button onClick={() => setEditPx(p.id)} className={`absolute top-2 right-2 text-xs rounded-lg px-1.5 py-0.5 border bg-card ${dev ? 'border-warn text-warn' : 'border-line text-mute'}`}>✎</button>
             </div>)
         })}</div>
@@ -202,7 +224,7 @@ export default function Invoice({ customer: cust, onBack, prefill }) {
           onSet={(c) => { setRows((rs) => ({ ...rs, [editPx]: { ...(rs[editPx] || {}), price_c: c } })); setEditPx(null) }} />}
       </Sheet>
       <Sheet open={pad} onClose={() => setPad(false)} title="كام استلمت؟"><Keypad value={paidS} onChange={setPaidS} max={calc.total_due} onOk={() => setPad(false)} /></Sheet>
-      <VoiceSheet open={voice} onClose={() => setVoice(false)} onText={applyVoice} />
+      <Sheet open={qty != null} onClose={() => setQtyPad(null)} title={qty ? byId[qty.pid]?.name : ''}>{qty && <QtyPad start={(rows[qty.pid] || {})[qty.k] || 0} onSet={(n) => { setQty(qty.pid, qty.k, n); setQtyPad(null) }} />}</Sheet>
       {done && <Receipt inv={done} customer={cust.name} onClose={() => { setDone(null); onBack() }} />}
     </div>
   )
@@ -227,17 +249,13 @@ function PriceEdit({ p, base, cur, limit, onSet }) {
   </div>)
 }
 
-function VoiceSheet({ open, onClose, onText }) {
-  const [t, setT] = useState(''), [on, setOn] = useState(false), rec = useRef(null)
-  const start = () => { setOn(true); rec.current = listen((x) => { setT(x); setOn(false) }, () => setOn(false)); if (!rec.current) setOn(false) }
-  const supported = !!(globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition)
-  return (
-    <Sheet open={open} onClose={onClose} title="إدخال بالصوت">
-      <p className="text-sm text-mute mb-2">قول مثلاً: «عيش بلدي خمسين وشامي 15 بسعر 14 وهدية اتنين فينو كاش»</p>
-      <textarea value={t} onChange={(e) => setT(e.target.value)} rows={3} className="w-full rounded-xl bg-card2 border border-line p-3 outline-none focus:border-brand" placeholder="الكلام هيظهر هنا، تقدر تصلّحه" />
-      <div className="flex gap-2 mt-3">
-        {supported ? <Btn kind="ghost" className="flex-1" onClick={start}>{on ? '🔴 بسمعك...' : '🎙️ سجّل'}</Btn> : <div className="flex-1 text-xs text-mute self-center">المتصفح ده مفيهوش تعرّف صوت — اكتب أو استخدم ميكروفون كيبورد الموبايل</div>}
-        <Btn className="flex-1" disabled={!t.trim()} onClick={() => onText(t)}>طبّق</Btn>
-      </div>
-    </Sheet>)
+// إدخال الكمية بالرقم مباشرة
+function QtyPad({ start, onSet }) {
+  const [v, setV] = useState('')
+  const press = (d) => setV((x) => (d === '⌫' ? x.slice(0, -1) : (x + d).replace(/^0+(?=\d)/, '').slice(0, 5)))
+  return (<div>
+    <div className="text-center text-5xl font-extrabold py-3 rounded-2xl bg-card2 mb-3">{v || start}</div>
+    <div className="grid grid-cols-3 gap-2">{['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '⌫'].map((d) => <button key={d} onClick={() => press(d)} className={`py-4 rounded-2xl bg-card2 border border-line text-3xl font-bold active:bg-brand/20 ${d === '0' ? '' : ''}`}>{d}</button>)}
+      <button onClick={() => onSet(+v || 0)} className="py-4 rounded-2xl bg-ok text-white text-xl font-extrabold">تمام</button></div>
+    <button onClick={() => onSet(0)} className="w-full mt-2 py-3 rounded-2xl border border-bad text-bad font-bold">شيل الصنف</button></div>)
 }

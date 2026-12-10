@@ -54,9 +54,19 @@ export function suggest(products, q, usage = {}) {
   return best?.p || null
 }
 
-// عدّاد الاستخدام على الموبايل
-const KEY = 'kl_usage'
-export const getUsage = () => { try { return JSON.parse(localStorage.getItem(KEY) || '{}') } catch { return {} } }
-export const bumpUsage = (lines) => {
-  try { const u = getUsage(); lines.filter((l) => l.kind === 'sale').forEach((l) => { u[l.product_id] = (u[l.product_id] || 0) + 1 }); localStorage.setItem(KEY, JSON.stringify(u)) } catch {}
+// عدّاد الاستخدام على الموبايل: عام + لكل عميل (اللي بيطلبه العميل ده بيطلع الأول، وبعده الأكتر طلباً عموماً)
+const KEY = 'kl_usage', CKEY = (c) => 'kl_usage_c_' + c
+const read = (k) => { try { return JSON.parse(localStorage.getItem(k) || '{}') } catch { return {} } }
+export const getUsage = (cid) => {
+  const g = read(KEY); if (!cid) return g
+  const c = read(CKEY(cid)), out = { ...g }
+  for (const [pid, n] of Object.entries(c)) out[pid] = (out[pid] || 0) + n * 20
+  return out
+}
+export const bumpUsage = (lines, cid) => {
+  try {
+    const sale = lines.filter((l) => l.kind === 'sale')
+    const bump = (k) => { const u = read(k); sale.forEach((l) => { u[l.product_id] = (u[l.product_id] || 0) + 1 }); localStorage.setItem(k, JSON.stringify(u)) }
+    bump(KEY); if (cid) bump(CKEY(cid))
+  } catch {}
 }

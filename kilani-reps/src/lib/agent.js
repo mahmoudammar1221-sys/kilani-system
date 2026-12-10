@@ -1,5 +1,5 @@
 // أدوات المساعد الذكي: تسجيل الصوت (بيقفل لوحده لما المندوب يسكت)، تشغيل صوت السيرفر (شاب مصري)، وفهم «أيوه/لأ».
-import { raw } from './api.js'
+import { raw, ApiError } from './api.js'
 import { norm } from './voice.js'
 
 let el = null
@@ -9,9 +9,9 @@ export function unlockAudio() { try { el = el || new Audio(); el.src = SILENT; e
 export function stopAudio() { try { el?.pause() } catch {} try { speechSynthesis.cancel() } catch {} }
 
 export async function startRecording(onStop) {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, sampleRate: 16000 } })
   const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm'].find((m) => globalThis.MediaRecorder?.isTypeSupported?.(m)) || ''
-  const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : {})
+  const rec = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 32000 })
   const chunks = []
   rec.ondataavailable = (e) => { if (e.data?.size) chunks.push(e.data) }
   const AC = globalThis.AudioContext || globalThis.webkitAudioContext
@@ -28,7 +28,7 @@ export async function startRecording(onStop) {
     if (now - t0 < 400) { base = Math.max(base, rms); n++; return }       // نعاير ضوضاء المكان أول ربع ثانية
     const thr = Math.max(0.035, base * 2.5)
     if (rms > thr) { spoke = true; silentSince = 0 }
-    else if (spoke) { if (!silentSince) silentSince = now; else if (now - silentSince > 900) finish() }
+    else if (spoke) { if (!silentSince) silentSince = now; else if (now - silentSince > 750) finish() }
     if (!spoke && now - t0 > 8000) finish()
     if (now - t0 > 25000) finish()
   }, 80)
@@ -57,7 +57,23 @@ export function playB64(b64) {
 }
 export const warm = () => { try { fetch((import.meta.env?.VITE_API_URL || '').replace(/\/$/, '') + '/api/agent/warm').catch(() => {}) } catch {} }
 const b64json = (o) => { try { return btoa(unescape(encodeURIComponent(JSON.stringify(o)))) } catch { return '' } }
-export const voiceCall = (blob, history) => raw('/agent/voice', { body: blob, type: blob.type, headers: { 'X-History': b64json(history || []) } })
+
+// قراءة ردّ NDJSON: كل سطر حدث. الأول «reply» (نص + إجراءات) والتاني «audio» بعد ما الصوت يجهز.
+async function readEvents(r, onEvent) {
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw new ApiError(r.status, typeof j.detail === 'string' ? j.detail : 'خطأ ' + r.status) }
+  if (!r.body?.getReader) { const t = await r.text(); t.split('\n').filter(Boolean).forEach((l) => onEvent(JSON.parse(l))); return }
+  const rd = r.body.getReader(), dec = new TextDecoder(); let buf = ''
+  for (;;) {
+    const { done, value } = await rd.read(); if (done) break
+    buf += dec.decode(value, { stream: true })
+    let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) { try { onEvent(JSON.parse(l)) } catch {} } }
+  }
+  if (buf.trim()) { try { onEvent(JSON.parse(buf)) } catch {} }
+}
+// ctx = {history, draft, customer_id, mode}
+export const voiceCall = async (blob, ctx, onEvent) => readEvents(await raw('/agent/voice', { body: blob, type: blob.type, headers: { 'X-Ctx': b64json(ctx || {}) } }), onEvent)
+export const talkCall = async (text, ctx, onEvent) => readEvents(await raw('/agent/talk', { body: JSON.stringify({ text, history: ctx?.history || [], draft: ctx?.draft || null, customer_id: ctx?.customer_id || null, mode: ctx?.mode || null }), type: 'application/json' }), onEvent)
+export const execCall = async (p, onEvent) => readEvents(await raw('/agent/exec', { body: JSON.stringify({ kind: p.kind, payload: p.payload, summary: p.summary || null }), type: 'application/json' }), onEvent)
 
 const YES = ['ايوه', 'ايوا', 'اه', 'تمام', 'ماشي', 'سجل', 'سجلها', 'سجله', 'نفذ', 'نفذها', 'احفظ', 'احفظها', 'يلا', 'اوكي', 'اكيد', 'صح', 'مظبوط', 'اعمل', 'ok', 'اوك'].map(norm)
 const NO = ['لا', 'لأ', 'الغي', 'الغيها', 'الغيه', 'سيبك', 'وقف', 'بلاش', 'لغي', 'لاء'].map(norm)

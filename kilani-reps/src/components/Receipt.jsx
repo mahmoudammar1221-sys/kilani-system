@@ -1,30 +1,34 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { egp } from '../lib/money.js'
-import { receiptRows, drawReceipt, receiptBytes, btSend, btSupported, PAPER } from '../lib/escpos.js'
+import { receiptRows, drawReceipt, PAPER } from '../lib/escpos.js'
+import { printInvoice, METHODS, getMethod, setMethod, getPaper, setPaper } from '../lib/print.js'
 import { waText, waLink, pdfFromJpeg, shareFile } from '../lib/share.js'
 import { Btn, Sheet } from '../ui.jsx'
 import { useApp } from '../store.jsx'
 
 const KIND = { sale: '', gift: ' (هدية)', return_deduct: ' (مرتجع)', return_replace: ' (استبدال)' }
 
-export default function Receipt({ inv, customer, onClose }) {
+export default function Receipt({ inv, customer, onClose, autoPrint }) {
   const { me, say } = useApp()
-  const [paper, setPaper] = useState(() => { try { return +localStorage.getItem('kl_paper') || 58 } catch { return 58 } })
-  const [busy, setBusy] = useState(false)
+  const [paper, setPaperS] = useState(getPaper)
+  const [method, setMethodS] = useState(getMethod)
+  const [busy, setBusy] = useState(false), [err, setErr] = useState('')
   const T = inv.totals || {}
   const rowsArg = { rep: me?.name, customer, fmtc: egp }
-  const setP = (p) => { setPaper(p); try { localStorage.setItem('kl_paper', p) } catch {} }
+  const setP = (p) => { setPaperS(p); setPaper(p) }
+  const setM = (m) => { setMethodS(m); setMethod(m) }
 
-  const print = () => {
-    let st = document.getElementById('pg'); if (!st) { st = document.createElement('style'); st.id = 'pg'; document.head.appendChild(st) }
-    st.textContent = `@page{size:${paper}mm auto;margin:2mm}#print-area{width:${paper - 4}mm!important}`
-    window.print()
-  }
-  const bt = async () => {
-    setBusy(true)
-    try { await btSend(receiptBytes(receiptRows(inv, rowsArg), paper)); say('اتطبعت') } catch (e) { say(e.message || 'فشلت الطباعة بالبلوتوث', 'bad') }
+  // الزرار الواحد: بيطبع على أي طابعة، ولو فشل بيرجع للطباعة العادية ويقولك السبب
+  const print = async () => {
+    setBusy(true); setErr('')
+    const r = await printInvoice(inv, { rep: me?.name, customer, fmtc: egp, paper, method })
+    if (r.note) setErr(r.note)
+    if (r.ok && !r.note) say(r.via === 'system' ? 'فتحت الطباعة' : 'اتطبعت ✔')
+    if (!r.ok) say(r.note || 'الطباعة فشلت', 'bad')
     setBusy(false)
   }
+  const once = useRef(false)
+  useEffect(() => { if (autoPrint && !once.current) { once.current = true; print() } }, []) // eslint-disable-line
   const wa = () => window.open(waLink(waText(inv, { fmtc: egp, customer })), '_blank')
   const pdf = async () => {
     setBusy(true)
@@ -50,14 +54,16 @@ export default function Receipt({ inv, customer, onClose }) {
         <div className="flex justify-between"><span>المدفوع</span><b>{egp(T.paid_c)}</b></div>
         <div className="flex justify-between"><span>المتبقي (دين جديد)</span><b className={T.carry_over_c ? 'text-bad' : 'text-ok'}>{egp(T.carry_over_c)}</b></div>
       </div>
-      <div className="flex gap-2 mb-3 items-center text-sm"><span className="text-mute">عرض الورق:</span>
+      <div className="flex gap-2 mb-2 items-center text-sm"><span className="text-mute">الورق:</span>
         {[58, 80].map((p) => <button key={p} onClick={() => setP(p)} className={`px-3 py-1 rounded-lg border ${paper === p ? 'bg-brand text-brand-ink border-brand font-bold' : 'border-line'}`}>{p}mm</button>)}</div>
-      <div className="grid grid-cols-2 gap-2">
-        <Btn onClick={print} disabled={busy}>🖨️ طباعة</Btn>
+      <div className="flex gap-1.5 mb-3 overflow-x-auto text-sm pb-1">{METHODS.map(([m, t]) => <button key={m} onClick={() => setM(m)} className={`px-3 py-1.5 rounded-full border whitespace-nowrap ${method === m ? 'bg-brand/15 border-brand text-brand font-bold' : 'border-line text-mute'}`}>{t}</button>)}</div>
+      <Btn className="w-full !py-4 text-xl" onClick={print} disabled={busy}>{busy ? '...' : '🖨️ اطبع الفاتورة'}</Btn>
+      {err && <p className="text-warn text-sm mt-2">⚠️ {err}</p>}
+      <div className="grid grid-cols-2 gap-2 mt-2">
         <Btn kind="ok" onClick={wa} disabled={busy}>واتساب</Btn>
         <Btn kind="ghost" onClick={pdf} disabled={busy}>📄 مشاركة PDF</Btn>
-        {btSupported() ? <Btn kind="ghost" onClick={bt} disabled={busy}>🔵 طابعة بلوتوث</Btn> : <div className="text-xs text-mute self-center">البلوتوث مش مدعوم في المتصفح ده (أندرويد كروم بس)</div>}
       </div>
+      <p className="text-[11px] text-mute mt-2">أي طابعة: بلوتوث BLE أو كابل USB. وللطابعات التانية (بلوتوث عادي/واي فاي) ثبّت تطبيق RawBT واختار «RawBT»، أو استخدم «طباعة عادية».</p>
       <Btn kind="ghost" className="w-full mt-3" onClick={onClose}>تم</Btn>
 
       {/* منطقة الطباعة العادية (Print CSS) */}
