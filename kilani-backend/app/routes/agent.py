@@ -1,16 +1,17 @@
 """المساعد الذكي للمندوب: صوت→نص (Groq Whisper) ← ذكاء (Groq LLM + أدوات) ← نص→صوت (Edge TTS: شاب مصري).
 الأمان: الأدوات بتقرا بس؛ أي كتابة (فاتورة/تحصيل) بتتحضّر وبترجع «pending» ومبتتنفذش إلا بعد ما المندوب يقول أيوه (POST /agent/exec)
 وبنفس قواعد وصلاحيات endpoints العادية."""
-import asyncio, json, re, difflib, uuid
+import asyncio, base64, json, re, difflib, uuid
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
-from ..models import Customer, Invoice, Product, User
+from ..models import Customer, Invoice, InvoiceLine, Product, User
 from ..schemas import CollectionIn, InvoiceIn
 from ..security import current_user, require
 from ..services import catalog, invoices as inv_svc, stock, audit, closing
@@ -199,9 +200,39 @@ def t_open_invoice(x: Ctx, a):
     return {"ok": True, "opened_invoice_screen_for": c.name}
 
 
+def t_print_invoice(x: Ctx, a):
+    q = select(Invoice).where(Invoice.rep_id == x.u.id).order_by(Invoice.id.desc()).limit(1)
+    name = None
+    if a.get("customer"):
+        c, e = x.cust(a["customer"])
+        if not c: return e
+        q = select(Invoice).where(Invoice.rep_id == x.u.id, Invoice.customer_id == c.id).order_by(Invoice.id.desc()).limit(1)
+        name = c.name
+    inv = x.db.scalar(q)
+    if not inv: return {"error": "مفيش فاتورة أطبعها"}
+    x.action = {"type": "receipt", "invoice_id": inv.id}
+    return {"ok": True, "opening_receipt": inv.no, "customer": name or x.db.get(Customer, inv.customer_id).name}
+
+
+def t_repeat_last(x: Ctx, a):
+    c, e = x.cust(a.get("customer"))
+    if not c: return e
+    last = x.db.scalar(select(Invoice).where(Invoice.customer_id == c.id, Invoice.rep_id == x.u.id, Invoice.kind == "sales").order_by(Invoice.id.desc()).limit(1))
+    if not last: return {"error": f"مفيش فاتورة قديمة لـ«{c.name}»"}
+    rows = x.db.execute(select(InvoiceLine, Product.name).join(Product, Product.id == InvoiceLine.product_id).where(InvoiceLine.invoice_id == last.id, InvoiceLine.kind == "sale")).all()
+    if not rows: return {"error": "الفاتورة القديمة مفيهاش أصناف بيع"}
+    return t_prepare_invoice(x, {"customer": c.name, "paid": a.get("paid", "all"), "lines": [{"product": n, "qty": l.qty, "kind": "sale"} for l, n in rows]})
+
+
+def t_sales_by_product(x: Ctx, a):
+    rows = x.db.execute(select(Product.name, func.sum(InvoiceLine.qty)).join(InvoiceLine, InvoiceLine.product_id == Product.id).join(Invoice, Invoice.id == InvoiceLine.invoice_id)
+                        .where(Invoice.rep_id == x.u.id, Invoice.day == today_cairo(), InvoiceLine.kind == "sale").group_by(Product.name).order_by(func.sum(InvoiceLine.qty).desc()).limit(10)).all()
+    return {"sold_today": [{"product": n, "qty": int(q)} for n, q in rows]}
+
+
 TOOLS = {"customer_info": t_customer_info, "product_info": t_product_info, "stock_report": t_stock_report, "today_summary": t_today_summary,
          "top_debtors": t_top_debtors, "last_invoices": t_last_invoices, "prepare_invoice": t_prepare_invoice, "prepare_collection": t_prepare_collection,
-         "open_screen": t_open_screen, "navigate_to_customer": t_navigate, "open_invoice_screen": t_open_invoice}
+         "print_invoice": t_print_invoice, "repeat_last_invoice": t_repeat_last, "sales_by_product": t_sales_by_product, "open_screen": t_open_screen, "navigate_to_customer": t_navigate, "open_invoice_screen": t_open_invoice}
 
 
 def _f(name, desc, props=None, req=None):
@@ -223,6 +254,9 @@ SCHEMA = [
        {"customer": S, "lines": {"type": "array", "items": {"type": "object", "properties": {"product": S, "qty": {"type": "integer"}, "kind": {"type": "string", "enum": ["sale", "gift", "return_deduct", "return_replace"]}}, "required": ["product", "qty"]}},
         "paid": {"type": "string"}}, ["customer", "lines"]),
     _f("prepare_collection", "يجهّز تحصيل دين من عميل (مش بيسجّله)", {"customer": S, "amount_egp": {"type": "number"}}, ["customer", "amount_egp"]),
+    _f("print_invoice", "يفتح شاشة طباعة آخر فاتورة (أو آخر فاتورة لعميل)", {"customer": S}),
+    _f("repeat_last_invoice", "يجهّز فاتورة زي آخر فاتورة للعميل (مش بيسجّلها)", {"customer": S, "paid": {"type": "string"}}, ["customer"]),
+    _f("sales_by_product", "اللي اتباع النهارده لكل صنف"),
     _f("open_screen", "يفتح شاشة في التطبيق", {"screen": {"type": "string", "enum": ["customers", "invoices", "chat", "receipts", "close", "settings"]}}, ["screen"]),
     _f("navigate_to_customer", "يفتح الخريطة للوصول لمحل", {"customer": S}, ["customer"]),
     _f("open_invoice_screen", "يفتح شاشة فاتورة فاضية لعميل علشان المندوب يكمّلها بإيده", {"customer": S}, ["customer"]),
@@ -230,11 +264,11 @@ SCHEMA = [
 
 SYSTEM = """أنت «سند»، شاب مصري ابن بلد وشاطر، بتشتغل مساعد صوتي لمندوب مبيعات في شركة الكيلاني للتوريدات (عيش وحلويات، بقالة، سجاير). المندوب اسمه {name}. النهارده {today} والساعة {hour}.
 المندوب بيتكلم بسرعة وعشوائي وساعات مبيعرفش يقرا ولا يكتب، وانت بتكلمه كأنك صاحبه: باللهجة المصرية العامية الدافية، وبتفهم أي كلام منه.
-قواعد الرد (هيتقرا بصوت عالي): جملة أو اتنين بس، بدون أي رموز أو قوايم أو markdown أو إيموجي. قول الفلوس بالجنيه (مثلاً: ٣٥٠ جنيه).
+قواعد الرد (هيتقرا بصوت عالي وهو سواق ومستعجل): جملة واحدة قصيرة جداً (٤ لـ١٠ كلمات) وبعدين سؤالك لو لازم. اتكلم بالعامية المصرية البسيطة المنطوقة (مش فصحى) وبكلمات سهلة، بدون أي رموز أو قوايم أو markdown أو إيموجي. قول الفلوس بالجنيه (مثلاً: ٣٥٠ جنيه).
 ممنوع تخترع أي سعر أو رصيد أو كمية أو اسم: كل رقم لازم يجي من نتيجة أداة. لو الأداة رجّعت خطأ قوله بالبساطة دي. لو الاسم غامض اسأله «تقصد مين فيهم؟» واذكر الاختيارات.
 الفاتورة: استنتج العميل والأصناف والكميات من كلامه وناد prepare_invoice. (هدية/بونص/ببلاش = gift، مرتجع/رجّع = return_deduct، بدّل/استبدال = return_replace، آجل/مدفعش/لسه = paid none، كاش/دفع كله أو من غير ذكر = all، لو ذكر مبلغ ادفع المبلغ). بعد ما ترجع النتيجة اقرا باختصار: العميل والأصناف والإجمالي، واسأل «أسجّلها؟». ماتقولش إنك سجّلت: التسجيل بيحصل بس لما يقول أيوه والنظام هو اللي بينفّذ.
 التحصيل: prepare_collection ثم اسأل «أسجّله؟».
-مفيش عندك أدوات لتعديل أو حذف فواتير أو قفل اليوم: لو طلب حاجة زي كده وجّهه للشاشة المناسبة بـopen_screen. لو سأل حاجة عامة أو بيهزر، رد عليه بسرعة وبخفة دم وارجع للشغل.
+طباعة الفاتورة: print_invoice. «زي آخر مرة»: repeat_last_invoice. مفيش عندك أدوات لتعديل أو حذف فواتير أو قفل اليوم: لو طلب حاجة زي كده وجّهه للشاشة المناسبة بـopen_screen. لو سأل حاجة عامة أو بيهزر، رد عليه بسرعة وبخفة دم وارجع للشغل.
 لو مش فاهم كلامه اسأله سؤال قصير واحد."""
 
 
@@ -281,15 +315,14 @@ class AskIn(BaseModel):
     history: list[dict] = []
 
 
-@router.post("/ask")
-def ask(d: AskIn, db: Session = Depends(get_db), u: User = Depends(require("rep"))):
+def think(db: Session, u: User, text: str, history: list) -> dict:
     x = Ctx(db, u)
     now = datetime.now(CAIRO)
     msgs = [{"role": "system", "content": SYSTEM.format(name=u.name, today=str(now.date()), hour=now.strftime("%H:%M"))}]
-    for h in d.history[-8:]:
+    for h in (history or [])[-8:]:
         if h.get("role") in ("user", "assistant") and isinstance(h.get("content"), str):
             msgs.append({"role": h["role"], "content": h["content"][:500]})
-    msgs.append({"role": "user", "content": d.text})
+    msgs.append({"role": "user", "content": text})
     reply = ""
     for _ in range(5):
         r = groq_chat(msgs)
@@ -310,9 +343,83 @@ def ask(d: AskIn, db: Session = Depends(get_db), u: User = Depends(require("rep"
             except Exception:
                 res = {"error": "حصل خطأ في الأداة"}
             msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(res, ensure_ascii=False)})
-    if not reply:
-        reply = "معلش، مفهمتش. قولها تاني كده؟"
-    return {"reply": reply, "pending": x.pending, "action": x.action}
+    return {"reply": reply or "معلش، مفهمتش. قولها تاني؟", "pending": x.pending, "action": x.action}
+
+
+async def tts_b64(text: str):
+    """صوت شاب مصري (Edge TTS). بيحاول مرتين. بيرجّع (base64 | None, سبب الفشل)."""
+    err = ""
+    for _ in range(2):
+        try:
+            import edge_tts
+            async def run():
+                buf = bytearray()
+                async for ch in edge_tts.Communicate(clean(text), settings.tts_voice, rate="+0%").stream():
+                    if ch["type"] == "audio":
+                        buf.extend(ch["data"])
+                return bytes(buf)
+            audio = await asyncio.wait_for(run(), 12)
+            if audio:
+                return base64.b64encode(audio).decode(), ""
+            err = "empty"
+        except Exception as e:
+            err = f"{type(e).__name__}: {str(e)[:80]}"
+    return None, err
+
+
+@router.get("/warm")
+async def warm():
+    """بنسخّن السيرفر أول ما المندوب يفتح المساعد (عشان أول رد ميتأخرش)."""
+    try:
+        import edge_tts  # noqa: F401
+    except Exception:
+        pass
+    return {"ok": True}
+
+
+@router.post("/talk")
+async def talk(d: AskIn, db: Session = Depends(get_db), u: User = Depends(require("rep"))):
+    """نص ← ذكاء ← صوت في طلب واحد (أسرع)."""
+    out = await run_in_threadpool(think, db, u, d.text, d.history)
+    out["audio"], out["tts_err"] = await tts_b64(out["reply"])
+    return out
+
+
+@router.post("/voice")
+async def voice(request: Request, db: Session = Depends(get_db), u: User = Depends(require("rep"))):
+    """صوت ← نص ← ذكاء ← صوت في طلب واحد: أسرع طريقة. الهيستوري بتتبعت في هيدر X-History (JSON)."""
+    if not settings.groq_api_key:
+        raise HTTPException(503, "المساعد الذكي مش متفعّل (GROQ_API_KEY مش متضاف)")
+    data = await request.body()
+    if len(data) < 800 or len(data) > 3_500_000:
+        raise HTTPException(422, "الصوت قصير أو كبير زيادة")
+    ct = (request.headers.get("content-type") or "audio/webm").split(";")[0]
+    ext = "mp4" if ("mp4" in ct or "aac" in ct) else "ogg" if "ogg" in ct else "wav" if "wav" in ct else "webm"
+    try:
+        history = json.loads(base64.b64decode(request.headers.get("x-history", "")).decode()) if request.headers.get("x-history") else []
+    except Exception:
+        history = []
+    x = Ctx(db, u)
+    hint = ("فاتورة، تحصيل، مرتجع، هدية. " + "، ".join([p.name for p in x.products][:40] + [c.name for c in x.customers][:40]))[:380]
+    try:
+        async with httpx.AsyncClient(timeout=20) as cl:
+            r = await cl.post(f"{GROQ}/audio/transcriptions", headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+                              data={"model": settings.groq_stt_model, "language": "ar", "response_format": "json", "temperature": "0", "prompt": hint},
+                              files={"file": (f"a.{ext}", data, ct)})
+    except httpx.HTTPError:
+        raise HTTPException(503, "مفيش اتصال بخدمة الصوت")
+    if r.status_code == 429:
+        raise HTTPException(503, "خدمة الصوت مشغولة، جرّب كمان شوية")
+    if r.status_code != 200:
+        raise HTTPException(503, "خدمة الصوت " + _why(r))
+    heard = (r.json().get("text") or "").strip()
+    if not heard:
+        out = {"reply": "مسمعتكش كويس، قولها تاني.", "pending": None, "action": None, "retry": True}
+    else:
+        out = await run_in_threadpool(think, db, u, heard, history)
+    out["heard"] = heard
+    out["audio"], out["tts_err"] = await tts_b64(out["reply"])
+    return out
 
 
 class ExecIn(BaseModel):
@@ -321,8 +428,14 @@ class ExecIn(BaseModel):
 
 
 @router.post("/exec")
-def execute(d: ExecIn, db: Session = Depends(get_db), u: User = Depends(require("rep"))):
+async def execute(d: ExecIn, db: Session = Depends(get_db), u: User = Depends(require("rep"))):
     """التنفيذ الفعلي بعد تأكيد المندوب. نفس تحققات الـendpoints العادية، وفي savepoint عشان الفشل ميسيبش نص عملية."""
+    res = await run_in_threadpool(_exec, db, u, d)
+    res["audio"], res["tts_err"] = await tts_b64(res["reply"])
+    return res
+
+
+def _exec(db: Session, u: User, d: ExecIn) -> dict:
     sp = db.begin_nested()
     try:
         if d.kind == "invoice":
@@ -330,7 +443,7 @@ def execute(d: ExecIn, db: Session = Depends(get_db), u: User = Depends(require(
             sp.commit()
             audit.log(db, u, "agent.exec", "invoice", inv.id, kind="invoice")
             c = db.get(Customer, inv.customer_id)
-            return {"ok": True, "reply": f"تمام، سجّلت فاتورة {c.name}. الإجمالي {money(inv.due_c + inv.previous_debt_c)}، ودفع {money(inv.paid_c)}" + (f"، وفاضل عليه {money(inv.carry_over_c)}." if inv.carry_over_c else ".")}
+            return {"ok": True, "invoice_id": inv.id, "reply": f"تمام، سجّلت فاتورة {c.name}. الإجمالي {money(inv.due_c + inv.previous_debt_c)}، ودفع {money(inv.paid_c)}" + (f"، وفاضل عليه {money(inv.carry_over_c)}." if inv.carry_over_c else ".")}
         if d.kind == "collection":
             res = trade.collect(CollectionIn(**d.payload), db, u)
             sp.commit()
@@ -344,52 +457,3 @@ def execute(d: ExecIn, db: Session = Depends(get_db), u: User = Depends(require(
         return {"ok": False, "reply": "معلش حصل خطأ ومتسجّلش حاجة."}
     sp.rollback()
     return {"ok": False, "reply": "عملية غير معروفة."}
-
-
-@router.post("/stt")
-async def stt(request: Request, db: Session = Depends(get_db), u: User = Depends(require("rep"))):
-    """صوت→نص. الجسم = ملف الصوت الخام. بنبعت أسماء الأصناف والعملاء كتلميح للتعرّف."""
-    if not settings.groq_api_key:
-        raise HTTPException(503, "المساعد الذكي مش متفعّل (GROQ_API_KEY مش متضاف)")
-    data = await request.body()
-    if len(data) < 800 or len(data) > 3_500_000:
-        raise HTTPException(422, "الصوت قصير أو كبير زيادة")
-    ct = (request.headers.get("content-type") or "audio/webm").split(";")[0]
-    ext = "mp4" if ("mp4" in ct or "aac" in ct) else "ogg" if "ogg" in ct else "wav" if "wav" in ct else "webm"
-    x = Ctx(db, u)
-    hint = ("فاتورة، تحصيل، مرتجع، هدية. " + "، ".join([p.name for p in x.products][:40] + [c.name for c in x.customers][:40]))[:380]
-    try:
-        async with httpx.AsyncClient(timeout=25) as cl:
-            r = await cl.post(f"{GROQ}/audio/transcriptions", headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-                              data={"model": settings.groq_stt_model, "language": "ar", "response_format": "json", "temperature": "0", "prompt": hint},
-                              files={"file": (f"a.{ext}", data, ct)})
-    except httpx.HTTPError:
-        raise HTTPException(503, "مفيش اتصال بخدمة الصوت")
-    if r.status_code == 429:
-        raise HTTPException(503, "خدمة الصوت مشغولة، جرّب كمان شوية")
-    if r.status_code != 200:
-        raise HTTPException(503, "خدمة الصوت " + _why(r))
-    return {"text": (r.json().get("text") or "").strip()}
-
-
-class TTSIn(BaseModel):
-    text: str = Field(min_length=1, max_length=700)
-
-
-@router.post("/tts")
-async def tts(d: TTSIn, u: User = Depends(current_user)):
-    """نص→صوت شاب مصري (Edge TTS). لو فشل التطبيق بيرجع لصوت المتصفح."""
-    try:
-        import edge_tts
-        async def run():
-            buf = bytearray()
-            async for ch in edge_tts.Communicate(clean(d.text), settings.tts_voice, rate="+6%").stream():
-                if ch["type"] == "audio":
-                    buf.extend(ch["data"])
-            return bytes(buf)
-        audio = await asyncio.wait_for(run(), 20)
-    except Exception:
-        raise HTTPException(503, "tts_failed")
-    if not audio:
-        raise HTTPException(503, "tts_failed")
-    return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})

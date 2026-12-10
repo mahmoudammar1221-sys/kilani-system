@@ -29,7 +29,7 @@ class Settings:
     driver_expense_alert_c: int = int(os.getenv("DRIVER_EXPENSE_ALERT_C", "100000"))   # 1,000 ج: أي تكلفة عربية فوقها بتتعلّم تنبيه
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
     groq_model: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
-    groq_stt_model: str = os.getenv("GROQ_STT_MODEL", "whisper-large-v3")
+    groq_stt_model: str = os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo")
     tts_voice: str = os.getenv("TTS_VOICE", "ar-EG-ShakirNeural")
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
     admin_password: str = os.getenv("ADMIN_PASSWORD", "")
