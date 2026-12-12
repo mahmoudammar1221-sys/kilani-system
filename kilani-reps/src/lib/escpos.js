@@ -2,16 +2,21 @@
 // وبنحوّله لصورة أحادية GS v 0 ونبعتها بلوتوث (BLE) أو نطبع بالمتصفح (Print CSS).
 export const PAPER = { 58: { dots: 384 }, 80: { dots: 576 } }
 
-export function receiptRows(inv, { company = 'شركة الكيلاني للتوريدات', rep = '', customer = '', fmtc }) {
-  const rows = [{ t: company, a: 'c', b: 1, s: 30 }, { t: 'فاتورة ' + (inv.no || '—'), a: 'c', s: 24 }, { t: new Date(inv.created_at || Date.now()).toLocaleString('ar-EG-u-nu-latn'), a: 'c', s: 20 },
-    { t: 'العميل: ' + customer, s: 24 }, { t: 'المندوب: ' + rep, s: 22 }, { line: 1 }]
+// عام: بيخدم فاتورة بيع وفاتورة شراء. title/partyLabel بيتغيّروا، وأي رقم مش متحدد (undefined) بيتشال من الإيصال.
+export function receiptRows(inv, { company = 'شركة الكيلاني للتوريدات', rep = '', customer = '', fmtc, title = 'فاتورة', partyLabel = 'العميل', repLabel = 'المندوب' }) {
+  const rows = [{ t: company, a: 'c', b: 1, s: 30 }, { t: title + ' ' + (inv.no || '—'), a: 'c', s: 24 }, { t: new Date(inv.created_at || Date.now()).toLocaleString('ar-EG-u-nu-latn'), a: 'c', s: 20 },
+    { t: partyLabel + ': ' + customer, s: 24 }, ...(rep ? [{ t: repLabel + ': ' + rep, s: 22 }] : []), { line: 1 }]
   const kinds = { sale: '', gift: ' (هدية)', return_deduct: ' (مرتجع)', return_replace: ' (استبدال)' }
-  for (const l of (inv.lines || []).filter((x) => x.kind !== 'gift')) rows.push({ l: l.name + kinds[l.kind], r: `${l.qty} × ${fmtc(l.price_c)}`, s: 22 })
+  for (const l of (inv.lines || []).filter((x) => x.kind !== 'gift')) rows.push({ l: l.name + (kinds[l.kind] || ''), r: `${l.qty} × ${fmtc(l.price_c)}`, s: 22 })
   rows.push({ line: 1 })
   const T = inv.totals || {}
-  rows.push({ l: 'قيمة الفاتورة', r: fmtc(T.new_invoice_c), s: 24 }, { l: 'دين سابق', r: fmtc(T.previous_debt_c), s: 24 },
-    { l: 'الإجمالي المستحق', r: fmtc(T.total_due_c), s: 28, b: 1 }, { l: 'المدفوع', r: fmtc(T.paid_c), s: 24 }, { l: 'المتبقي (دين)', r: fmtc(T.carry_over_c), s: 26, b: 1 },
-    { line: 1 }, { t: 'شكراً لتعاملكم', a: 'c', s: 22 })
+  const has = (v) => v != null
+  if (has(T.new_invoice_c)) rows.push({ l: 'قيمة الفاتورة', r: fmtc(T.new_invoice_c), s: 24 })
+  if (has(T.previous_debt_c)) rows.push({ l: 'دين سابق', r: fmtc(T.previous_debt_c), s: 24 })
+  if (has(T.total_due_c)) rows.push({ l: 'الإجمالي المستحق', r: fmtc(T.total_due_c), s: 28, b: 1 })
+  if (has(T.paid_c)) rows.push({ l: 'المدفوع', r: fmtc(T.paid_c), s: 24 })
+  if (has(T.carry_over_c)) rows.push({ l: T.rest_label || 'المتبقي (دين)', r: fmtc(T.carry_over_c), s: 26, b: 1 })
+  rows.push({ line: 1 }, { t: 'شكراً لتعاملكم', a: 'c', s: 22 })
   return rows
 }
 

@@ -9,7 +9,7 @@ import { parseVoice, norm } from '../lib/voice.js'
 import { rank, suggest, getUsage, bumpUsage } from '../lib/search.js'
 import { Store, Chip, Btn, Sheet } from '../ui.jsx'
 import Receipt from '../components/Receipt.jsx'
-import Assistant from '../components/Assistant.jsx'
+import VoiceSheet from '../components/VoiceSheet.jsx'
 import { iconOf, colorOf, speak, sayMoney } from '../lib/icons.js'
 
 const MODES = [['sale', 'بيع'], ['gift', 'هدية'], ['return', 'مرتجع']]
@@ -118,28 +118,6 @@ export default function Invoice({ customer: cust, onBack, prefill }) {
     r.flags.forEach((f) => say(f, 'bad')); if (!r.flags.length) say('تمام، راجع الأصناف'); setVoice(false)
   }
 
-  // الروبوت: المسودة الحالية للسيرفر، ورد الروبوت بيتدمج هنا (بيتحفظ أي تعديل يدوي على السعر)
-  const linesRef = useRef(lines); linesRef.current = lines
-  const payRef = useRef(null)
-  const draftCtx = useMemo(() => ({
-    customer: cust,
-    getDraft: () => linesRef.current.map((l) => ({ product: l.name, qty: l.qty, kind: l.kind })),
-    onApply: (payload, summary) => {
-      setRows((old) => {
-        const nr = {}
-        for (const l of payload.lines || []) {
-          if (!byId[l.product_id]) continue
-          const r = (nr[l.product_id] ??= {}); r[l.kind] = (r[l.kind] || 0) + l.qty
-          if (old[l.product_id]?.price_c != null) r.price_c = old[l.product_id].price_c
-        }
-        return nr
-      })
-      const pd = summary?.paid
-      if (pd === 'none') { setPayM('credit'); setPaidS('0') }
-      else if (pd != null && pd !== 'all' && pd !== '') { setPayM('custom'); setPaidS(fmt(payload.paid_c)) }
-    },
-  }), [cust, byId]) // eslint-disable-line
-
   const appliedPre = useRef(false)
   useEffect(() => { if (prefill && loaded && !appliedPre.current) { appliedPre.current = true; applyVoice(null, prefill) } }, [loaded]) // eslint-disable-line
   const save = async () => {
@@ -177,7 +155,7 @@ export default function Invoice({ customer: cust, onBack, prefill }) {
         <div className="grid grid-cols-3 gap-2 mt-2">{MODES.map(([m, t]) => <button key={m} onClick={() => setMode(m)} className={`py-3 rounded-2xl text-xl font-extrabold border-2 transition ${mode === m ? MODE_STYLE[m] + ' border-transparent scale-[1.02]' : 'border-line text-mute'}`}><span className="block text-2xl">{MODE_ICON[m]}</span>{t}</button>)}</div>
         {mode === 'return' && <div className="grid grid-cols-2 gap-2 mt-2">{[['return_deduct', 'اخصم من الفاتورة'], ['return_replace', 'بدّل بصنف جديد']].map(([x, t]) => <button key={x} onClick={() => setRetKind(x)} className={`py-3 rounded-2xl text-base font-bold border-2 ${retKind === x ? 'bg-bad/15 border-bad text-bad' : 'border-line text-mute'}`}>{t}</button>)}</div>}
         <div className="flex gap-2 mt-2">
-          <Assistant inline draftCtx={draftCtx} />
+          <button onClick={() => setVoice(true)} className="flex-1 py-3 rounded-2xl bg-brand text-brand-ink text-lg font-extrabold">🎙️ قول الفاتورة</button>
           {last && !existing && <button onClick={repeatLast} className="px-3 py-2 rounded-2xl bg-card2 border border-brand text-brand text-base font-extrabold">🔁 زي آخر مرة</button>}</div>
         <input ref={qRef} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && quickAdd()} placeholder="🔍 ابحث عن صنف (بيطلع الأكتر طلباً الأول)" className="mt-2 w-full rounded-2xl bg-card2 border border-line focus:border-brand px-4 py-2.5 text-lg outline-none" />
         {lists.length > 0 && <div className="flex gap-2 mt-2 overflow-x-auto"><button onClick={() => setList(null)} className={`px-4 py-2 rounded-full text-base border ${!list ? 'border-brand text-brand font-bold' : 'border-line text-mute'}`}>الكل</button>
@@ -224,6 +202,7 @@ export default function Invoice({ customer: cust, onBack, prefill }) {
           onSet={(c) => { setRows((rs) => ({ ...rs, [editPx]: { ...(rs[editPx] || {}), price_c: c } })); setEditPx(null) }} />}
       </Sheet>
       <Sheet open={pad} onClose={() => setPad(false)} title="كام استلمت؟"><Keypad value={paidS} onChange={setPaidS} max={calc.total_due} onOk={() => setPad(false)} /></Sheet>
+      <VoiceSheet open={voice} onClose={() => setVoice(false)} onText={applyVoice} />
       <Sheet open={qty != null} onClose={() => setQtyPad(null)} title={qty ? byId[qty.pid]?.name : ''}>{qty && <QtyPad start={(rows[qty.pid] || {})[qty.k] || 0} onSet={(n) => { setQty(qty.pid, qty.k, n); setQtyPad(null) }} />}</Sheet>
       {done && <Receipt inv={done} customer={cust.name} onClose={() => { setDone(null); onBack() }} />}
     </div>

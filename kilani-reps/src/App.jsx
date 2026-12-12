@@ -7,7 +7,6 @@ import Close from './pages/Close.jsx'
 import MyInvoices from './pages/MyInvoices.jsx'
 import { Receipts, Chat, Settings } from './pages/Misc.jsx'
 import { egp } from './lib/money.js'
-import Assistant from './components/Assistant.jsx'
 
 const TABS = [['customers', 'العملاء', '🏪'], ['invoices', 'فواتيرك', '🧾'], ['chat', 'الشات', '💬'], ['receipts', 'الاستلامات', '📦'], ['close', 'قفل اليوم', '🔒'], ['settings', 'الإعدادات', '⚙️']]
 
@@ -26,7 +25,6 @@ export default function App() {
             <div className="rounded-2xl bg-brand/15 border border-brand/40 px-3 py-2"><div className="text-[11px] text-brand">📦 فاضل في العربية</div><div className="text-xl font-extrabold text-brand">{carQty} قطعة</div></div></div>
           {tab === 'customers' && <Customers onOpen={setCust} />}{tab === 'invoices' && <MyInvoices />}
           {tab === 'chat' && <Chat />}{tab === 'receipts' && <Receipts />}{tab === 'close' && <Close />}{tab === 'settings' && <Settings />}
-          <Assistant onInvoice={(c, pv) => { setPrefill(pv); setCust(c) }} onTab={setTab} />
           <nav className="fixed bottom-0 inset-x-0 bg-card border-t border-line grid grid-cols-6 safe-b z-30">
             {TABS.map(([k, t, i]) => <button key={k} onClick={() => setTab(k)} className={`py-2.5 text-[11px] ${tab === k ? 'text-brand font-bold' : 'text-mute'}`}><div className="text-2xl">{i}</div>{t}</button>)}</nav>
         </>)}

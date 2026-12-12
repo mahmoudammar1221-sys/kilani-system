@@ -69,8 +69,8 @@ const explain = (m, e) => {
 }
 
 // بيرجّع { ok, via, note }. الطباعة العادية بتفتح شاشة الطباعة، فنعتبرها نجاح.
-export async function printInvoice(inv, { rep, customer, fmtc, paper = getPaper(), method = getMethod() }) {
-  const rows = receiptRows(inv, { rep, customer, fmtc })
+export async function printInvoice(inv, { rep, customer, fmtc, paper = getPaper(), method = getMethod(), ...more }) {
+  const rows = receiptRows(inv, { rep, customer, fmtc, ...more })
   const order = method === 'auto'
     ? [get('kl_plast', ''), ...(btSupported() ? ['bt'] : []), ...(usbSupported() ? ['usb'] : []), ...(isAndroid() ? ['rawbt'] : []), 'system'].filter(Boolean)
     : [method]
