@@ -2,9 +2,10 @@ import React, { useState } from 'react'
 import { useGet, todayStr } from '../lib/hooks.js'
 import { api, download } from '../lib/api.js'
 import { egp, parseEgp, fmt } from '../lib/money.js'
-import { Btn, Card, Chip, Seg, Select, Table, Field, Sheet } from '../ui.jsx'
+import { Btn, Card, Chip, Seg, Select, Table, Field, Sheet, Step } from '../ui.jsx'
 import { useApp } from '../store.jsx'
-import ProductLines, { toLines } from '../components/ProductLines.jsx'
+import ProductLines, { toLines, bumpUse } from '../components/ProductLines.jsx'
+import DocReceipt from '../components/DocReceipt.jsx'
 import { Days } from './Sales.jsx'
 
 export default function Purchasing() {
@@ -26,29 +27,35 @@ function MainStock() {
 function Buy() {
   const { say, scope } = useApp(), kind = scope === 'special' ? 'special' : 'regular'
   const prods = useGet('/products'), sup = useGet('/suppliers'), list = useGet('/purchases', { day: todayStr(), kind })
-  const [sid, setSid] = useState(''), [lines, setLines] = useState({}), [paidS, setPaidS] = useState(''), [busy, setBusy] = useState(false)
+  const [sid, setSid] = useState(''), [lines, setLines] = useState({}), [paidS, setPaidS] = useState(''), [busy, setBusy] = useState(false), [doc, setDoc] = useState(null), [payM, setPayM] = useState('none')
   const sp = useGet(`/suppliers/${sid}/products`, undefined, !!sid)
   // المورد اتحدد: بنعرض أصنافه هو بأسعار الشراء منه. لو مفيش أصناف متسجّلة له بنعرض كل الأصناف.
   const mine = sid && !sp.loading && sp.data?.length ? sp.data : null
   const P = mine ? mine.map((x) => ({ id: x.product_id, name: x.name, cost_c: x.cost_c, std: x.std_cost_c })) : (prods.data || []), byId = Object.fromEntries(P.map((p) => [p.id, p]))
   const L = toLines(lines, null, (pid) => byId[pid].cost_c ?? 0, 'cost_c')
-  const total = L.reduce((a, l) => a + l.qty * l.cost_c, 0), paid = paidS === '' ? 0 : parseEgp(paidS)
+  const total = L.reduce((a, l) => a + l.qty * l.cost_c, 0), paid = payM === 'all' ? total : payM === 'none' ? 0 : paidS === '' ? null : parseEgp(paidS)
   const save = async () => {
     setBusy(true)
-    try { const p = await api('/purchases', { method: 'POST', body: { kind, supplier_id: +sid, lines: L, paid_c: paid } }); say(`اتسجلت ${kind === 'special' ? 'فاتورة شراء خاصة' : 'فاتورة شراء'} ${p.no}`); setLines({}); setPaidS(''); list.reload(); sup.reload() }
+    try { const p = await api('/purchases', { method: 'POST', body: { kind, supplier_id: +sid, lines: L, paid_c: paid } }); bumpUse(L.map((l) => l.product_id)); setDoc({ title: kind === 'special' ? 'فاتورة شراء خاصة' : 'فاتورة شراء', partyLabel: 'المورد', party: (sup.data || []).find((s) => s.id === +sid)?.name || '', no: p.no, created_at: p.created_at, lines: L.map((l) => ({ name: byId[l.product_id]?.name || '', qty: l.qty, price_c: l.cost_c })), totals: { total_due_c: total, paid_c: paid, carry_over_c: Math.max(total - paid, 0), rest_label: 'المتبقي للمورد' } }); setLines({}); setPaidS(''); setPayM('none'); list.reload(); sup.reload() }
     catch (e) { say(e.message, 'bad') }
     setBusy(false)
   }
-  return (<div className="space-y-3">
+  return (<div className="space-y-3 pb-28">
     {kind === 'special' && <Card className="p-3 text-sm text-mute">الشراء الخاص بيدخل المخزن الرئيسي ويظهر في كارت «الشراء الخاص». فوق حد معيّن بيحتاج اعتماد الإدارة العامة.</Card>}
-    <Select label="المورد" value={sid} onChange={(e) => { setSid(e.target.value); setLines({}) }}><option value="">اختار مورد</option>{(sup.data || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>
-    {sid && !sp.loading && !mine && <Card className="p-3 text-sm text-warn">المورد ده لسه مالوش أصناف متسجّلة. الإدارة بتضيفها من «الأصناف ← الموردين». لحد وقتها بتظهر كل الأصناف.</Card>}
-    {mine && <Card className="p-3 text-sm text-mute">بتظهر أصناف المورد ده بس، وسعر الشراء المتسجّل منه. لو غيّرت السعر بيتسجّل تنبيه للإدارة.</Card>}
-    <ProductLines products={P} lines={lines} setLines={setLines} priceLabel="سعر الشراء" hint={(p) => (mine ? `سعر المورد ${fmt(p.cost_c ?? 0)}` : `التكلفة الحالية ${fmt(p.cost_c ?? 0)}`)} />
-    <Card className="p-3 space-y-2"><div className="flex justify-between"><span>الإجمالي</span><b>{egp(total)}</b></div>
-      <Field label="المدفوع للمورد" inputMode="decimal" value={paidS} onChange={(e) => setPaidS(e.target.value)} />
-      <div className="flex justify-between text-sm"><span className="text-mute">المتبقي للمورد</span><b className="text-warn">{egp(Math.max(total - (paid ?? 0), 0))}</b></div>
-      <Btn className="w-full" disabled={busy || !sid || !L.length || paid == null || paid > total} onClick={save}>حفظ الفاتورة</Btn></Card>
+    <Step n="1" title="المورد">
+      <Select label="المورد" value={sid} onChange={(e) => { setSid(e.target.value); setLines({}) }}><option value="">اختار مورد</option>{(sup.data || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>
+      {sid && !sp.loading && !mine && <p className="text-sm text-warn">المورد ده لسه مالوش أصناف متسجّلة. الإدارة بتضيفها من «الأصناف ← الموردين». لحد وقتها بتظهر كل الأصناف.</p>}
+      {mine && <p className="text-sm text-mute">بتظهر أصناف المورد ده بس، وسعر الشراء المتسجّل منه. لو غيّرت السعر بيتسجّل تنبيه للإدارة.</p>}</Step>
+    <Step n="2" title="الأصناف" right={<Chip tone="brand">{L.length} صنف</Chip>}>
+      <ProductLines products={P} lines={lines} setLines={setLines} priceLabel="سعر الشراء" hint={(p) => (mine ? `سعر المورد ${fmt(p.cost_c ?? 0)}` : `التكلفة الحالية ${fmt(p.cost_c ?? 0)}`)} /></Step>
+    <Step n="3" title="الدفع للمورد">
+      <Seg value={payM} onChange={setPayM} options={[['none', '📒 آجل'], ['all', '💵 دفع كله'], ['part', '✍️ جزء']]} />
+      {payM === 'part' && <div className="mt-2"><Field label="المدفوع للمورد (جنيه)" inputMode="decimal" value={paidS} onChange={(e) => setPaidS(e.target.value)} /></div>}
+      <div className="flex justify-between text-sm mt-2"><span className="text-mute">المتبقي للمورد</span><b className="text-warn">{egp(Math.max(total - (paid ?? 0), 0))}</b></div></Step>
+    <div className="fixed bottom-14 md:bottom-0 inset-x-0 md:right-52 z-20 bg-card border-t border-line p-3 flex items-center gap-3">
+      <div className="flex-1"><div className="text-xs text-mute">الإجمالي</div><div className="text-2xl font-extrabold text-brand">{egp(total)}</div></div>
+      <Btn kind="ok" className="flex-1 !py-4 text-lg" disabled={busy || !sid || !L.length || paid == null || paid > total} onClick={save}>{busy ? '...' : '✅ حفظ الفاتورة'}</Btn></div>
+    {doc && <DocReceipt doc={doc} onClose={() => setDoc(null)} />}
     <h3 className="font-bold">فواتير النهارده</h3>
     <Table head={['الرقم', 'النوع', 'المورد', 'الإجمالي', 'المدفوع', 'المتبقي']} rows={(list.data || []).map((p) => [p.no, p.kind === 'special' ? <Chip tone="brand">خاصة</Chip> : 'عادية', p.supplier, egp(p.total_c), egp(p.paid_c), p.remaining_c ? <span className="text-warn">{egp(p.remaining_c)}</span> : '—'])} /></div>)
 }

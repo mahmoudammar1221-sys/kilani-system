@@ -37,3 +37,9 @@ export const Table = ({ head, rows, empty = 'مفيش بيانات' }) => (
 export const Select = ({ label, children, ...p }) => (
   <label className="block mb-3"><span className="text-xs text-mute font-bold">{label}</span>
     <select {...p} className="mt-1 w-full rounded-xl bg-card2 border border-line px-3 py-3 outline-none focus:border-brand">{children}</select></label>)
+
+// خطوة مرقّمة في شاشة التجهيز (عشان المستخدم يعرف هو فين)
+export const Step = ({ n, title, children, right }) => (
+  <section className="bg-card border border-line rounded-2xl p-3">
+    <div className="flex items-center gap-2 mb-2"><span className="w-7 h-7 rounded-full bg-brand text-brand-ink grid place-items-center font-extrabold text-sm">{n}</span><h3 className="font-extrabold flex-1">{title}</h3>{right}</div>
+    {children}</section>)
