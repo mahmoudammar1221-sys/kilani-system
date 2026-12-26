@@ -4,6 +4,7 @@ from collections import defaultdict
 from fastapi import HTTPException
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
+from . import scopes
 from ..config import settings
 from ..models import (Approval, Customer, Invoice, InvoiceLine, Product, RepDayClose, StockMovement, User, invoice_seq)
 from ..schemas import InvoiceIn
@@ -85,6 +86,7 @@ def create_or_edit(db: Session, user: User, d: InvoiceIn, invoice_id: int | None
     prods = {p.id: p for p in db.scalars(select(Product).where(Product.id.in_(pids), Product.active.is_(True))).all()}
     if len(prods) != len(pids):
         _err(422, "فيه صنف غير موجود أو موقوف")
+    scopes.require(db, special, customer=[cust.id], product=list(prods))
     mul = float(cust.price_mul)
     if special:       # الفاتورة الخاصة (إدارة المبيعات): السعر العام للصنف
         if user.role == "sales":

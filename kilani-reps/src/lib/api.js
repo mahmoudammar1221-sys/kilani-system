@@ -5,7 +5,16 @@ export const setToken = (t) => { token = t; try { t ? localStorage.setItem('kl_t
 export const hasToken = () => !!token
 export class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status } }
 
-export async function api(path, { method = 'GET', body, query } = {}) {
+// حماية من الضغط المزدوج: نفس العملية وهي لسه شغالة مابتتبعتش تاني
+const inflight = new Map()
+export function api(path, opts = {}) {
+  if (!opts.method || opts.method === 'GET') return send(path, opts)
+  const key = opts.method + path + JSON.stringify([opts.body, opts.query])
+  if (!inflight.has(key)) inflight.set(key, send(path, opts).finally(() => inflight.delete(key)))
+  return inflight.get(key)
+}
+
+async function send(path, { method = 'GET', body, query } = {}) {
   const qs = query ? '?' + new URLSearchParams(Object.entries(query).filter(([, v]) => v != null)) : ''
   let r
   try {

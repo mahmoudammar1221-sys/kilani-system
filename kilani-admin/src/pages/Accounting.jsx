@@ -20,11 +20,22 @@ export default function Accounting() {
 function Treasury() {
   const { say } = useApp()
   const tr = useGet('/treasury/summary'), reps = useGet('/reps'), hv = useGet('/handovers'), ex = useGet('/expenses', { month: monthOf(), scope: 'regular' })
+  const cu = useGet('/customers'), [card, setCard] = useState(null)
+  const sum = (a, k) => (a || []).reduce((t, x) => t + (x[k] || 0), 0)
+  const cards = [
+    ['cash', 'رصيد الخزينة', tr.data && egp(tr.data.cash_c)],
+    ['ex', 'مصروفات الشهر المسجلة', ex.data && egp(sum(ex.data, 'amount_c'))],
+    ['debt', 'الآجل على العملاء', cu.data && egp(sum(cu.data, 'debt_c'))],
+    ['hv', 'عهدة المناديب', tr.data && egp(tr.data.reps_cash_custody_c)],
+  ]
   const [cat, setCat] = useState('بنزين'), [amt, setAmt] = useState(''), [note, setNote] = useState(''), [rep, setRep] = useState(''), [rec, setRec] = useState('')
   const addEx = async () => { try { await api('/expenses', { method: 'POST', body: { kind: 'variable', category: cat, amount_c: parseEgp(amt), note: note || null } }); say('اتسجل'); setAmt(''); setNote(''); tr.reload(); ex.reload() } catch (e) { say(e.message, 'bad') } }
   const addHv = async () => { try { const r = await api('/handovers', { method: 'POST', body: { rep_id: +rep, received_c: parseEgp(rec) } }); say(r.diff_c ? `${r.diff_c > 0 ? 'عجز' : 'زيادة'} ${egp(Math.abs(r.diff_c))}` : 'مطابق ✔', r.diff_c ? 'bad' : 'ok'); setRec(''); tr.reload(); hv.reload() } catch (e) { say(e.message, 'bad') } }
   return (<div className="space-y-4">
-    <div className="grid grid-cols-2 gap-2"><Stat label="رصيد الخزينة" value={egp(tr.data?.cash_c || 0)} tone="text-ok" /><Stat label="عهدة المناديب (لسه ماتسلّمتش)" value={egp(tr.data?.reps_cash_custody_c || 0)} tone="text-warn" /></div>
+    <div className="grid grid-cols-2 gap-2">{cards.map(([k, t, v]) => <button key={k} onClick={() => setCard(card === k ? null : k)} className="text-right"><Stat label={t} value={v ?? '—'} /></button>)}</div>
+    {card === 'ex' && <Table head={['اليوم', 'النوع', 'المبلغ']} rows={(ex.data || []).map((e) => [e.day, e.category, egp(e.amount_c)])} />}
+    {card === 'debt' && <Table head={['العميل', 'الآجل']} rows={(cu.data || []).filter((c) => c.debt_c > 0).map((c) => [c.name, egp(c.debt_c)])} />}
+    {(card === 'hv' || card === 'cash') && <Table head={['المندوب', 'المتوقع', 'المستلم']} rows={(hv.data || []).map((h) => [h.rep, egp(h.expected_c), egp(h.received_c)])} />}
     <Card className="p-3"><b className="block mb-2">استلام كاش مندوب آخر اليوم</b>
       <Select label="المندوب" value={rep} onChange={(e) => setRep(e.target.value)}><option value="">اختار</option>{(reps.data || []).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</Select>
       <Field label="المبلغ المستلم فعلاً" inputMode="decimal" value={rec} onChange={(e) => setRec(e.target.value)} /><Btn disabled={!rep || parseEgp(rec) == null} onClick={addHv}>تسجيل الاستلام</Btn>

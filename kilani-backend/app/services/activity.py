@@ -37,7 +37,10 @@ def describe(action: str, ref_type, ref_id, d: dict | None, who: str) -> tuple[s
         t = f"{who} استلم كاش مندوب {_e(d.get('received'))} من المتوقع {_e(d.get('expected'))}"
         return "💰", t + (f" — فرق {_e(abs(diff))}" if diff else ""), "high" if diff else "info"
     if a == "day.close":
-        return "🔒", f"{who} قفل يوم مندوب", "info"
+        t = f"{who} قفل اليوم"
+        if "sales" in d:
+            t += f" — مبيعات {_e(d['sales'])}، تحصيل {_e(d['paid'])}، آجل {_e(d['credit'])}، مرتجع {d['pieces']} قطعة (خصم {_e(d['ret_ded'])}، استبدال {_e(d['ret_rep'])})"
+        return "🔒", t, "info"
     if a == "day.stamp":
         return "✅", f"{who} ختم تقفيل يوم {ref_id}", "info"
     if a == "expense.create":

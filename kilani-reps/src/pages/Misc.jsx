@@ -9,8 +9,10 @@ import { cleanDevice } from '../lib/clean.js'
 export function Receipts() {
   const { products } = useApp()
   const [d, setD] = useState(null), [open, setOpen] = useState(null)
+  const [names, setNames] = useState({})
+  useEffect(() => { api('/product-names').then(setNames).catch(() => {}) }, [])
   useEffect(() => { api('/receipts').then(setD).catch(() => setD({})) }, [])
-  const name = (id) => products.find((p) => p.id === +id)?.name || '#' + id
+  const name = (id) => products.find((p) => p.id === +id)?.name || (names[id] ? `${names[id]} (ملوش سعر في منطقتك)` : '#' + id)
   if (!d) return <p className="p-4 text-mute">بحمّل...</p>
   const days = Object.keys(d).sort().reverse()
   return <div className="p-3 pb-24 space-y-2">{days.map((day) => (

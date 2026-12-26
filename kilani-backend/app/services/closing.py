@@ -4,7 +4,7 @@ from datetime import date
 from fastapi import HTTPException
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
-from ..models import (Anomaly, Collection, Handover, Invoice, Product, RepDayClose, RepDayCloseLine, StockMovement, User)
+from ..models import (Anomaly, Collection, Handover, Invoice, InvoiceLine, Product, RepDayClose, RepDayCloseLine, StockMovement, User)
 from . import accounting_rules as acc, ledger, stock, audit
 from .reconciliation import RecRow, reconcile
 
@@ -83,6 +83,11 @@ def close_day(db: Session, user: User, rep_id: int, day: date, actual: dict[int,
     if rec["overall"] == "red":
         db.add(Anomaly(rule="stock_mismatch", severity="high", ref_type="close", ref_id=str(c.id),
                        text=f"قفل يوم المندوب {rep_id} فيه فروق في الكميات"))
-    audit.log(db, user, "day.close", "rep", rep_id, day=str(day), status=rec["overall"], cash=cash)
+    of_day = (Invoice.rep_id == rep_id, Invoice.day == day)
+    sums = db.execute(select(*[func.coalesce(func.sum(x), 0) for x in (Invoice.due_c, Invoice.paid_c, Invoice.unpaid_c, Invoice.ret_deduct_c, Invoice.ret_replace_c)]).where(*of_day)).one()
+    pieces = db.scalar(select(func.coalesce(func.sum(InvoiceLine.qty), 0)).join(Invoice, Invoice.id == InvoiceLine.invoice_id)
+                       .where(*of_day, InvoiceLine.kind.in_(("return_deduct", "return_replace"))))
+    audit.log(db, user, "day.close", "rep", rep_id, day=str(day), status=rec["overall"], cash=cash,
+              sales=int(sums[0]), paid=int(sums[1]), credit=int(sums[2]), ret_ded=int(sums[3]), ret_rep=int(sums[4]), pieces=int(pieces))
     db.flush()
     return {"close_id": c.id, "status": rec["overall"], "cash_expected_c": cash, **rec}

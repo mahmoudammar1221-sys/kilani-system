@@ -3,6 +3,7 @@ import { useGet } from '../lib/hooks.js'
 import { api } from '../lib/api.js'
 import { Btn, Card, Chip, Field, Select } from '../ui.jsx'
 import { useApp } from '../store.jsx'
+import ScopeManager from '../components/ScopeManager.jsx'
 
 const APPS = [['reps', 'مندوب'], ['sales', 'مبيعات'], ['buy', 'مشتريات'], ['acc', 'حسابات'], ['driver', 'سواق']]
 const APP_LABEL = Object.fromEntries(APPS)
@@ -86,7 +87,16 @@ function ProfitLock() {
       <Btn className="w-full">حفظ</Btn></form>)
 }
 
-export default function Settings() {
+function StopAll() {
+  const { say } = useApp()
+  const go = async () => {
+    if (prompt('ده هيقفل السيستم على كل الموظفين. اكتب: اقفل الكل') !== 'اقفل الكل') return
+    try { const r = await api('/admin/codes-stop-all', { method: 'POST' }); say(`اتوقف ${r.count} كود`) } catch (e) { say(e.message, 'bad') }
+  }
+  return <div className="px-3 pb-24"><button onClick={go} className="w-full rounded-xl border border-bad text-bad font-bold py-3">⛔ إيقاف كل الأكواد</button></div>
+}
+
+function SettingsMain() {
   const { logout } = useApp()
   const [theme, setTheme] = useState(() => { try { return localStorage.getItem('kl_theme') || 'dark' } catch { return 'dark' } })
   const flip = () => { const t = theme === 'dark' ? 'light' : 'dark'; setTheme(t); document.documentElement.dataset.theme = t; try { localStorage.setItem('kl_theme', t) } catch {} }
@@ -100,3 +110,5 @@ export default function Settings() {
       <Btn kind="ghost" className="w-full" onClick={logout}>تسجيل خروج</Btn>
     </div>)
 }
+
+export default function Settings(props) { return <><SettingsMain {...props} /><ScopeManager /><StopAll /></> }

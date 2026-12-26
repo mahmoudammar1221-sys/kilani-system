@@ -35,17 +35,29 @@ function Tracking() {
       {err && <p className="text-sm text-bad mt-2">{err}</p>}</Card>)
 }
 
+const KINDS = [
+  ['بنزين', '⛽', ['رقم العداد', 'نوع البنزينة']],
+  ['تغيير زيت', '🛢️', ['رقم العداد', 'نوع الزيت', 'التغيير الجاي عند عداد']],
+  ['صيانة', '🔧', ['رقم العداد', 'تفاصيل الصيانة', 'مكان الصيانة']],
+  ['إصلاح', '🛠️', ['العطل', 'مكان الإصلاح']],
+  ['غسيل عربية', '🚿', ['المغسلة']],
+  ['رخصة وتأمين', '📄', ['النوع (رخصة / تأمين)', 'تاريخ الانتهاء']],
+]
+// بنختار تصنيف السيرفر المطابق، ولو مفيش بنستخدم «أخرى» واسم النوع محفوظ في الملاحظة
+const serverCat = (name, list) => list.find((c) => c.includes(name.split(' ')[0])) || list.find((c) => c.includes('أخرى')) || name
+
 export default function Main() {
   const { say } = useApp()
   const cats = useGet('/driver/categories')
-  const [month, setMonth] = useState(monthOf()), [cat, setCat] = useState(''), [amt, setAmt] = useState(''), [note, setNote] = useState(''), [busy, setBusy] = useState(false)
+  const [month, setMonth] = useState(monthOf()), [kind, setKind] = useState(null), [vals, setVals] = useState({}), [amt, setAmt] = useState(''), [busy, setBusy] = useState(false)
   const list = useGet('/driver/expenses', { month })
-  useEffect(() => { if (!cat && cats.data?.length) setCat(cats.data[0]) }, [cats.data, cat])
   const save = async (e) => {
     e.preventDefault()
     const c = parseEgp(amt); if (!c || c <= 0) return say('اكتب المبلغ بالأرقام', 'bad')
     setBusy(true)
-    try { await api('/driver/expenses', { method: 'POST', body: { category: cat, amount_c: c, note: note.trim() || null } }); say(`اتسجّل: ${cat} ${egp(c)}`); setAmt(''); setNote(''); list.reload() } catch (er) { say(er.message, 'bad') }
+    const [name, , fields] = kind, cat = serverCat(name, cats.data || [])
+    const note = [name, ...fields.filter((f) => vals[f]?.trim()).map((f) => `${f}: ${vals[f].trim()}`)].join(' — ')
+    try { await api('/driver/expenses', { method: 'POST', body: { category: cat, amount_c: c, note } }); say(`اتسجّل: ${name} ${egp(c)}`); setAmt(''); setVals({}); setKind(null); list.reload() } catch (er) { say(er.message, 'bad') }
     setBusy(false)
   }
   const del = async (id) => { if (!confirm('تمسح التكلفة دي؟ (في نفس اليوم بس)')) return; try { await api(`/driver/expenses/${id}`, { method: 'DELETE' }); say('اتمسحت'); list.reload() } catch (er) { say(er.message, 'bad') } }
@@ -54,11 +66,11 @@ export default function Main() {
     <div className="p-3 space-y-3 pb-16">
       <Tracking />
       <Card className="p-4"><h2 className="font-extrabold mb-3">➕ سجّل تكلفة العربية</h2>
-        <form onSubmit={save}>
-          <div className="flex flex-wrap gap-2 mb-3">{(cats.data || []).map((c) => <button type="button" key={c} onClick={() => setCat(c)} className={`rounded-full px-4 py-2 text-sm font-bold border ${cat === c ? 'bg-brand text-brand-ink border-brand' : 'bg-card2 border-line text-mute'}`}>{c}</button>)}</div>
-          <Field label="المبلغ (جنيه)" inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} placeholder="مثال: 350 أو 350.5" required />
-          <Field label="ملاحظة (اختياري)" value={note} onChange={(e) => setNote(e.target.value)} placeholder="مثال: بنزين 92 — محطة التعاون" />
-          <Btn className="w-full" disabled={busy}>{busy ? '...' : 'تسجيل'}</Btn></form>
+        <div className="grid grid-cols-3 gap-2 mb-3">{KINDS.map((k) => <button type="button" key={k[0]} onClick={() => { setKind(k); setVals({}); setAmt('') }} className={`rounded-2xl py-3 text-sm font-bold border ${kind?.[0] === k[0] ? 'bg-brand text-brand-ink border-brand' : 'bg-card2 border-line'}`}><span className="block text-2xl">{k[1]}</span>{k[0]}</button>)}</div>
+        {kind && <form onSubmit={save}>
+          {kind[2].map((f) => <Field key={kind[0] + f} label={f} value={vals[f] || ''} onChange={(e) => setVals({ ...vals, [f]: e.target.value })} required={f === 'رقم العداد'} />)}
+          <Field label="المبلغ (جنيه)" inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} required />
+          <Btn className="w-full" disabled={busy || !cats.data}>{busy ? '...' : 'حفظ'}</Btn></form>}
         <p className="text-[11px] text-mute mt-2">التكلفة بتدخل في حسابات الإدارة فوراً، والمبالغ الكبيرة بتتعلّم تنبيه للإدارة.</p></Card>
       <div className="flex items-center justify-between"><h2 className="font-extrabold">تكاليفي</h2><input type="month" value={month} onChange={(e) => setMonth(e.target.value)} className="rounded-xl bg-card2 border border-line px-3 py-1.5 text-sm" /></div>
       {list.err && <p className="text-bad">{list.err}</p>}

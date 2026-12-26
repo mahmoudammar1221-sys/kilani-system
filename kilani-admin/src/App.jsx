@@ -12,14 +12,16 @@ import Accounting from './pages/Accounting.jsx'
 import MapPage from './pages/MapPage.jsx'
 import Chat from './pages/Chat.jsx'
 import Alerts from './pages/Alerts.jsx'
+import Staff from './pages/Staff.jsx'
 import NewMonth from './components/NewMonth.jsx'
 
 // الإدارة العامة: 5 تابات. باقي الأقسام: شاشتها + الخريطة بس (حسب كود الدخول).
 const NAV = {
   home: ['الرئيسية', '🏠', Home], products: ['الأصناف', '📦', Products], regions: ['المناطق', '📍', Regions], tracking: ['التتبع', '🗺️', Tracking], settings: ['الإعدادات', '⚙️', Settings],
+  staff: ['أحوال الموظفين', '👥', Staff],
   sales: ['المبيعات', '🧾', Sales], buy: ['المشتريات والمخزن', '📦', Purchasing], acc: ['الحسابات والخزينة', '💰', Accounting], map: ['الخريطة', '🗺️', MapPage], chat: ['الشات', '💬', Chat], alerts: ['التنبيهات', '🔔', Alerts],
 }
-const BY_ROLE = { admin: ['home', 'alerts', 'products', 'regions', 'tracking', 'chat', 'settings'], sales: ['sales', 'map', 'chat'], buy: ['buy', 'map', 'chat'], acc: ['acc', 'map', 'chat'] }
+const BY_ROLE = { admin: ['home', 'staff', 'products', 'regions', 'tracking', 'chat', 'settings'], sales: ['sales', 'chat'], buy: ['buy', 'chat'], acc: ['acc', 'chat'] }
 
 // نفس الكود بيتنشر على أكتر من رابط: VITE_APP = sales | buy | acc بيقفل التطبيق على القسم ده بس
 const LOCK = ['sales', 'buy', 'acc'].includes(import.meta.env?.VITE_APP) ? import.meta.env.VITE_APP : null
@@ -28,7 +30,7 @@ const WRONG = (role) => LOCK && role !== LOCK && role !== 'admin'
 
 export default function App() {
   const { me, ready, toast, logout, scope, setScope, unread } = useApp(), [nm, setNm] = useState(false)
-  const tabs = LOCK ? (!me || WRONG(me.role) ? [] : [LOCK, 'map', 'chat']) : (BY_ROLE[me?.role] || [])
+  const tabs = LOCK ? (!me || WRONG(me.role) ? [] : [LOCK, 'chat']) : (BY_ROLE[me?.role] || [])
   const [tab, setTab] = useState(null)
   useEffect(() => { if (LOCK) document.title = NAV[LOCK][0] + ' — الكيلاني' }, [])
   useEffect(() => { try { const t = localStorage.getItem('kl_theme'); if (t) document.documentElement.dataset.theme = t } catch {} }, [])

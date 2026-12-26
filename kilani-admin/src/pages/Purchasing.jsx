@@ -11,7 +11,7 @@ import { Days } from './Sales.jsx'
 export default function Purchasing() {
   const { scope } = useApp(), sp = scope === 'special'
   const [tab, setTab] = useState(sp ? 'buy' : 'stock')
-  const opts = sp ? [['buy', 'فاتورة شراء خاصة'], ['sup', 'الموردين']] : [['stock', 'المخزن الرئيسي'], ['buy', 'فاتورة شراء'], ['sup', 'الموردين'], ['dist', 'توزيع المناديب'], ['prod', 'الأصناف والأسعار'], ['days', 'تقفيل الأيام']]
+  const opts = sp ? [['buy', 'فاتورة شراء خاصة'], ['sup', 'الموردين']] : [['stock', 'المخزن الرئيسي'], ['buy', 'فاتورة شراء'], ['sup', 'الموردين'], ['dist', 'توزيع المناديب'], ['days', 'تقفيل الأيام']]
   return (<div className="p-3 pb-24"><div className="mb-3 overflow-x-auto"><Seg value={tab} onChange={setTab} options={opts} /></div>
     {tab === 'stock' && <MainStock />}{tab === 'buy' && <Buy />}{tab === 'sup' && <Suppliers />}{tab === 'dist' && <Distribute />}{tab === 'prod' && <Products />}{tab === 'days' && <Days division="buy" />}</div>)
 }
@@ -19,19 +19,19 @@ export default function Purchasing() {
 function MainStock() {
   const s = useGet('/stock/main')
   return (<div className="space-y-3">
-    {!!s.data?.shortages.length && <Card className="p-3 border-bad"><b className="text-bad">⚠️ نقص في المخزن ({s.data.shortages.length})</b><div className="flex flex-wrap gap-1 mt-2">{s.data.shortages.map((x) => <Chip key={x.product_id} tone="bad">{x.name}: {x.qty} (الحد {x.min})</Chip>)}</div></Card>}
     <p className="text-xs text-mute">بيزيد بالمشتريات وبينقص باستلامات المناديب والفواتير الخاصة والهدايا والتالف.</p>
-    <Table head={['الصنف', 'الرصيد', 'الحد الأدنى', 'الحالة']} rows={(s.data?.items || []).map((i) => [i.name, <b>{i.qty}</b>, i.min, i.qty <= i.min ? <Chip tone="bad">نقص</Chip> : <Chip tone="ok">كافي</Chip>])} /></div>)
+    <Table head={['الصنف', 'الرصيد']} rows={(s.data?.items || []).map((i) => [i.name, <b>{i.qty}</b>])} /></div>)
 }
 
 function Buy() {
   const { say, scope } = useApp(), kind = scope === 'special' ? 'special' : 'regular'
-  const prods = useGet('/products'), sup = useGet('/suppliers'), list = useGet('/purchases', { day: todayStr(), kind })
+  const prods = useGet('/products'), sup = useGet('/suppliers'), list = useGet('/purchases', { day: todayStr(), kind }), tg = useGet('/scope-tags')
+  const ok = (k, id) => !!tg.data && tg.data[k].includes(id) === (kind === 'special')
   const [sid, setSid] = useState(''), [lines, setLines] = useState({}), [paidS, setPaidS] = useState(''), [busy, setBusy] = useState(false), [doc, setDoc] = useState(null), [payM, setPayM] = useState('none')
   const sp = useGet(`/suppliers/${sid}/products`, undefined, !!sid)
   // المورد اتحدد: بنعرض أصنافه هو بأسعار الشراء منه. لو مفيش أصناف متسجّلة له بنعرض كل الأصناف.
-  const mine = sid && !sp.loading && sp.data?.length ? sp.data : null
-  const P = mine ? mine.map((x) => ({ id: x.product_id, name: x.name, cost_c: x.cost_c, std: x.std_cost_c })) : (prods.data || []), byId = Object.fromEntries(P.map((p) => [p.id, p]))
+  const mine = sid && !sp.loading ? (sp.data || []) : null
+  const P = (mine ? mine.map((x) => ({ id: x.product_id, name: x.name, cost_c: x.cost_c, std: x.std_cost_c })) : (sid ? [] : (prods.data || []))).filter((p) => ok('product', p.id)), byId = Object.fromEntries(P.map((p) => [p.id, p]))
   const L = toLines(lines, null, (pid) => byId[pid].cost_c ?? 0, 'cost_c')
   const total = L.reduce((a, l) => a + l.qty * l.cost_c, 0), paid = payM === 'all' ? total : payM === 'none' ? 0 : paidS === '' ? null : parseEgp(paidS)
   const save = async () => {
@@ -43,9 +43,9 @@ function Buy() {
   return (<div className="space-y-3 pb-28">
     {kind === 'special' && <Card className="p-3 text-sm text-mute">الشراء الخاص بيدخل المخزن الرئيسي ويظهر في كارت «الشراء الخاص». فوق حد معيّن بيحتاج اعتماد الإدارة العامة.</Card>}
     <Step n="1" title="المورد">
-      <Select label="المورد" value={sid} onChange={(e) => { setSid(e.target.value); setLines({}) }}><option value="">اختار مورد</option>{(sup.data || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>
-      {sid && !sp.loading && !mine && <p className="text-sm text-warn">المورد ده لسه مالوش أصناف متسجّلة. الإدارة بتضيفها من «الأصناف ← الموردين». لحد وقتها بتظهر كل الأصناف.</p>}
-      {mine && <p className="text-sm text-mute">بتظهر أصناف المورد ده بس، وسعر الشراء المتسجّل منه. لو غيّرت السعر بيتسجّل تنبيه للإدارة.</p>}</Step>
+      <Select label="المورد" value={sid} onChange={(e) => { setSid(e.target.value); setLines({}) }}><option value="">اختار مورد</option>{(sup.data || []).filter((s) => ok('supplier', s.id)).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>
+      {sid && !sp.loading && !mine?.length && <p className="text-sm text-warn">المورد ده لسه مالوش أصناف متسجّلة. الإدارة بتضيفها من «الأصناف ← الموردين». </p>}
+      {!!mine?.length && <p className="text-sm text-mute">بتظهر أصناف المورد ده بس، وسعر الشراء المتسجّل منه. لو غيّرت السعر بيتسجّل تنبيه للإدارة.</p>}</Step>
     <Step n="2" title="الأصناف" right={<Chip tone="brand">{L.length} صنف</Chip>}>
       <ProductLines products={P} lines={lines} setLines={setLines} priceLabel="سعر الشراء" hint={(p) => (mine ? `سعر المورد ${fmt(p.cost_c ?? 0)}` : `التكلفة الحالية ${fmt(p.cost_c ?? 0)}`)} /></Step>
     <Step n="3" title="الدفع للمورد">
@@ -62,9 +62,10 @@ function Buy() {
 
 function Suppliers() {
   const { say, me } = useApp()
+  const { scope } = useApp(), tg = useGet('/scope-tags')
   const s = useGet('/suppliers'), [pay, setPay] = useState(null), [amt, setAmt] = useState('')
   const go = async () => { try { await api(`/suppliers/${pay.id}/pay`, { method: 'POST', body: { amount_c: parseEgp(amt) } }); say('اتسدّد'); setPay(null); setAmt(''); s.reload() } catch (e) { say(e.message, 'bad') } }
-  return (<div className="space-y-3"><Table head={['المورد', 'المتبقي له', '']} rows={(s.data || []).map((x) => [x.name, <b className={x.balance_c ? 'text-warn' : 'text-ok'}>{egp(x.balance_c)}</b>, x.balance_c > 0 ? <Btn kind="ghost" className="!py-1 !px-3" onClick={() => setPay(x)}>سداد</Btn> : ''])} />
+  return (<div className="space-y-3"><Table head={['المورد', 'المتبقي له', '']} rows={(s.data || []).filter((x) => tg.data && tg.data.supplier.includes(x.id) === (scope === 'special')).map((x) => [x.name, <b className={x.balance_c ? 'text-warn' : 'text-ok'}>{egp(x.balance_c)}</b>, x.balance_c > 0 ? <Btn kind="ghost" className="!py-1 !px-3" onClick={() => setPay(x)}>سداد</Btn> : ''])} />
     <Sheet open={!!pay} onClose={() => setPay(null)} title={`سداد ${pay?.name}`}><p className="text-sm text-mute mb-2">المتبقي {egp(pay?.balance_c)}</p><Field label="المبلغ" inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} /><Btn className="w-full" disabled={!parseEgp(amt) || parseEgp(amt) > pay?.balance_c} onClick={go}>تأكيد السداد</Btn></Sheet></div>)
 }
 
@@ -73,10 +74,11 @@ function Distribute() {
   const reps = useGet('/reps'), prods = useGet('/products'), st = useGet('/stock/main')
   const [rep, setRep] = useState(''), [lines, setLines] = useState({})
   const stock = Object.fromEntries((st.data?.items || []).map((i) => [i.product_id, i.qty]))
+  const tg = useGet('/scope-tags')
   const L = Object.entries(lines).filter(([, l]) => +l.qty > 0).map(([pid, l]) => ({ product_id: +pid, qty: Math.floor(+l.qty) }))
   const go = async () => { try { const r = await api('/distributions', { method: 'POST', body: { rep_id: +rep, lines: L } }); say('اتوزّع بتكلفة ' + egp(r.cost_c)); setLines({}); st.reload() } catch (e) { say(e.message, 'bad') } }
   return (<div className="space-y-3"><Select label="المندوب" value={rep} onChange={(e) => setRep(e.target.value)}><option value="">اختار مندوب</option>{(reps.data || []).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</Select>
-    <div className="space-y-2">{(prods.data || []).map((p) => <div key={p.id} className="bg-card border border-line rounded-xl p-2.5 flex items-center gap-2"><div className="flex-1"><div className="font-bold text-sm">{p.name}</div><div className="text-[11px] text-mute">في المخزن: {stock[p.id] ?? 0}</div></div>
+    <div className="space-y-2">{(prods.data || []).filter((p) => tg.data && !tg.data.product.includes(p.id)).map((p) => <div key={p.id} className="bg-card border border-line rounded-xl p-2.5 flex items-center gap-2"><div className="flex-1"><div className="font-bold text-sm">{p.name}</div><div className="text-[11px] text-mute">في المخزن: {stock[p.id] ?? 0}</div></div>
       <input type="number" inputMode="numeric" placeholder="كمية" value={lines[p.id]?.qty || ''} onChange={(e) => setLines({ ...lines, [p.id]: { qty: e.target.value } })} className="w-24 rounded-lg bg-card2 border border-line px-2 py-2 text-center" /></div>)}</div>
     <Btn className="w-full" disabled={!rep || !L.length} onClick={go}>تسليم للمندوب</Btn></div>)
 }

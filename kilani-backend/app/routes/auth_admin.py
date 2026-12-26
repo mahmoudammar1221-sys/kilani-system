@@ -1,7 +1,7 @@
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
@@ -23,7 +23,12 @@ def _token(u: User) -> TokenOut:
 def activate(d: ActivateIn, db: Session = Depends(get_db)):
     """أول تفعيل: الكود بيطلعه الإدارة، وبيتربط بالجهاز، والمستخدم بيحط كلمة سره."""
     c = db.scalar(select(ActivationCode).where(ActivationCode.code == d.code).with_for_update())
+    since = datetime.now(timezone.utc) - timedelta(minutes=15)
+    if (db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "auth.fail", AuditLog.ts >= since)) or 0) >= 20:
+        raise HTTPException(429, "محاولات كتير غلط. استنى ربع ساعة")
     if not c or c.status != "active":
+        audit.log(db, None, "auth.fail", "code", 0)
+        db.commit()
         raise HTTPException(403, "الكود غلط أو موقوف من الإدارة")
     if c.device_id and c.device_id != d.device_id:
         raise HTTPException(403, "الكود ده متفعّل على جهاز تاني")
@@ -130,6 +135,21 @@ def create_code(d: CodeIn, db: Session = Depends(get_db), me: User = Depends(req
 @router.get("/admin/codes", response_model=list[CodeOut], tags=["admin"])
 def list_codes(db: Session = Depends(get_db), me: User = Depends(require())):
     return db.scalars(select(ActivationCode).order_by(ActivationCode.id.desc())).all()
+
+
+@router.post("/admin/codes-stop-all", tags=["admin"])
+def stop_all_codes(db: Session = Depends(get_db), me: User = Depends(require())):
+    """بيوقف كل الأكواد وأصحابها فوراً. الفواتير والسجلات مابتتمسحش."""
+    if me.role != "admin":
+        raise HTTPException(403, "الإدارة العامة بس")
+    rows = db.scalars(select(ActivationCode).where(ActivationCode.status == "active")).all()
+    for c in rows:
+        c.status = "stopped"
+        x = db.get(User, c.user_id) if c.user_id else None
+        if x and x.role != "admin":
+            x.active = False
+    audit.log(db, me, "code.stop_all", "code", 0, count=len(rows))
+    return {"count": len(rows)}
 
 
 @router.patch("/admin/codes/{cid}", response_model=CodeOut, tags=["admin"])

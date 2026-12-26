@@ -40,10 +40,15 @@ export function StoreProvider({ children }) {
   const load = useCallback(async () => {
     if (!hasToken()) return
     try {
-      const [m, p, l, c, s] = await Promise.all([api('/auth/me'), api('/products'), api('/lists'), api('/customers'), api('/stock/me')])
-      setMe(m); setProducts(withKeys(p)); setLists(l); setCustomers(c); setStock(s)
-      cache('kl_me', m); cache('kl_products', p); cache('kl_lists', l); cache('kl_customers', c); cache('kl_stock', s)
-      setOnline(true)
+      // كل طلب لوحده: لو واحد فشل الباقي يظهر عادي
+      const paths = ['/auth/me', '/products', '/lists', '/customers', '/stock/me']
+      const res = await Promise.allSettled(paths.map((x) => api(x)))
+      const sets = [setMe, (p) => setProducts(withKeys(p)), setLists, setCustomers, setStock]
+      const keys = ['kl_me', 'kl_products', 'kl_lists', 'kl_customers', 'kl_stock']
+      res.forEach((r, i) => { if (r.status === 'fulfilled') { sets[i](r.value); cache(keys[i], r.value) } })
+      const bad = res.findIndex((r) => r.status === 'rejected')
+      if (bad >= 0) say(`مشكلة في ${paths[bad]}: ${res[bad].reason?.message}`, 'bad')
+      setOnline(!res.every((r) => r.reason?.status === 0))
       try { // ملخص النهارده: اللي باعه + الفلوس اللي المفروض في جيبه + فواتيره
         const [inv, pv] = await Promise.all([api('/invoices', { query: { day: cairoToday() } }), api('/rep/close/preview').catch(() => null)])
         const mine = inv.filter((i) => i.kind === 'sales')
@@ -51,7 +56,7 @@ export function StoreProvider({ children }) {
         setToday(t); cache('kl_today', t)
       } catch {}
     } catch (e) { if (e instanceof ApiError && e.status === 0) setOnline(false) }
-  }, [])
+  }, [say])
 
   const sync = useCallback(async () => {
     if (!queued().length) return

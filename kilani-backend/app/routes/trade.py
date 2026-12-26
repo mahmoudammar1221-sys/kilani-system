@@ -1,21 +1,82 @@
 from datetime import date
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..models import (Approval, Category, Collection, Customer, Distribution, DistributionLine, Invoice, InvoiceLine, Product,
-                      ProductList, ProductListItem, Purchase, PurchaseLine, RepReturn, RepReturnLine, Supplier, SupplierProduct, User)
+                      ProductList, ProductListItem, Region, RegionProduct, Purchase, PurchaseLine, RepReturn, RepReturnLine, Supplier, SupplierProduct, User)
 from ..schemas import (CollectionIn, CustomerIn, CustomerOut, DistributionIn, InvoiceIn, InvoiceOut, ListIn, PriceIn, ProductIn,
                        ProductOut, ProductPatch, PurchaseIn, PurchaseOut, RepReturnIn, SupplierIn, SupplierPayIn, SyncBatch)
 from ..security import current_user, require
-from ..services import accounting_rules as acc, audit, catalog, invoices as inv_svc, ledger, stock, watch
+from ..services import accounting_rules as acc, audit, catalog, invoices as inv_svc, ledger, scopes, stock, watch
 from ..util import ean13, today_cairo
 
 router = APIRouter()
 
 
 # ---------- الأصناف ----------
+class PricesIn(BaseModel):
+    suppliers: dict[int, int | None] = {}
+    regions: dict[int, int | None] = {}
+
+
+@router.get("/products/{pid}/prices", tags=["catalog"])
+def product_prices(pid: int, db: Session = Depends(get_db), u: User = Depends(require())):
+    sp = dict(db.execute(select(SupplierProduct.supplier_id, SupplierProduct.cost_c).where(SupplierProduct.product_id == pid)).all())
+    rp = dict(db.execute(select(RegionProduct.region_id, RegionProduct.price_c).where(RegionProduct.product_id == pid)).all())
+    return {"suppliers": [{"id": s.id, "name": s.name, "value_c": sp.get(s.id)} for s in db.scalars(select(Supplier).order_by(Supplier.name))],
+            "regions": [{"id": r.id, "name": r.name, "value_c": rp.get(r.id)} for r in db.scalars(select(Region).where(Region.active.is_(True)).order_by(Region.name))]}
+
+
+@router.put("/products/{pid}/prices", tags=["catalog"])
+def set_product_prices(pid: int, d: PricesIn, db: Session = Depends(get_db), u: User = Depends(require())):
+    """بيغيّر المرسل بس. القيمة null بتشيل السعر."""
+    if not db.get(Product, pid):
+        raise HTTPException(404, "الصنف غير موجود")
+    for model, owner, key, field, data in ((SupplierProduct, Supplier, "supplier_id", "cost_c", d.suppliers), (RegionProduct, Region, "region_id", "price_c", d.regions)):
+        for oid, val in data.items():
+            o = db.get(owner, oid)
+            if not o or (val is not None and val <= 0):
+                raise HTTPException(422, "سعر أو اختيار غير صالح")
+            row = db.scalar(select(model).where(model.product_id == pid, getattr(model, key) == oid))
+            if val is None:
+                if row and model is RegionProduct and any(x and stock.balances(db, stock.loc_rep(x)).get(pid, 0) > 0 for x in (o.rep_id, o.extra_rep_id)):
+                    raise HTTPException(409, f"مندوب «{o.name}» معاه من الصنف ده، مينفعش تشيل سعره")
+                if row:
+                    db.delete(row)
+            elif row:
+                setattr(row, field, val)
+            else:
+                db.add(model(product_id=pid, **{key: oid, field: val}))
+    audit.log(db, u, "product.prices", "product", pid, suppliers=d.suppliers, regions=d.regions)
+    return {"ok": True}
+
+
+@router.get("/scope-tags", tags=["catalog"])
+def scope_tags(db: Session = Depends(get_db), u: User = Depends(current_user)):
+    return {k: sorted(scopes.special_ids(db, k)) for k in ("product", "supplier", "customer")}
+
+
+@router.put("/scope-tags", tags=["catalog"])
+def set_scope_tag(kind: str, item_id: int, special: bool, db: Session = Depends(get_db), u: User = Depends(require())):
+    model = {"product": Product, "supplier": Supplier, "customer": Customer}.get(kind)
+    if not model or not db.get(model, item_id):
+        raise HTTPException(422, "طلب غير صالح")
+    if kind == "product" and special:
+        reps = db.scalars(select(User.id).where(User.role == "rep")).all()
+        if any(stock.balances(db, stock.loc_rep(r)).get(item_id, 0) > 0 for r in reps):
+            raise HTTPException(409, "الصنف لسه مع مندوب، استلم الراجع الأول")
+    row = db.get(scopes.ScopeTag, (kind, item_id))
+    if special and not row:
+        db.add(scopes.ScopeTag(kind=kind, item_id=item_id))
+    elif row and not special:
+        db.delete(row)
+    audit.log(db, u, "scope.tag", kind, item_id, special=special)
+    return {"ok": True}
+
+
 @router.get("/categories", tags=["catalog"])
 def categories(db: Session = Depends(get_db), u: User = Depends(current_user)):
     return [{"id": c.id, "name": c.name} for c in db.scalars(select(Category).order_by(Category.sort, Category.id))]
@@ -29,6 +90,29 @@ def add_category(name: str, db: Session = Depends(get_db), u: User = Depends(req
     db.add(c)
     db.flush()
     return {"id": c.id, "name": c.name}
+
+
+@router.patch("/categories/{cid}", tags=["catalog"])
+def rename_category(cid: int, name: str, db: Session = Depends(get_db), u: User = Depends(require())):
+    c, name = db.get(Category, cid), name.strip()
+    if not c or not name:
+        raise HTTPException(422, "طلب غير صالح")
+    if db.scalar(select(Category.id).where(Category.name == name, Category.id != cid)):
+        raise HTTPException(409, "القسم موجود")
+    c.name = name
+    return {"id": c.id, "name": c.name}
+
+
+@router.delete("/categories/{cid}", tags=["catalog"])
+def delete_category(cid: int, db: Session = Depends(get_db), u: User = Depends(require())):
+    c = db.get(Category, cid)
+    if not c:
+        raise HTTPException(404, "غير موجود")
+    if db.scalar(select(Product.id).where(Product.category_id == cid).limit(1)):
+        raise HTTPException(409, "القسم فيه أصناف (حتى الموقوفة). انقلها لقسم تاني الأول")
+    db.delete(c)
+    audit.log(db, u, "category.delete", "category", cid, name=c.name)
+    return {"ok": True}
 
 
 @router.get("/products", response_model=list[ProductOut], tags=["catalog"])
@@ -45,7 +129,8 @@ def products(include_inactive: bool = False, db: Session = Depends(get_db), u: U
     if u.role == "rep":
         reg = catalog.region_of_rep(db, u.id)
         prices = catalog.region_prices(db, reg.id) if reg else {}
-        rows = [p for p in rows if p.id in prices]
+        hidden = scopes.special_ids(db, "product")
+        rows = [p for p in rows if p.id in prices and p.id not in hidden]
     out = []
     for p in rows:
         o = ProductOut.model_validate(p)
@@ -139,7 +224,7 @@ def customers(db: Session = Depends(get_db), u: User = Depends(current_user)):
         return []
     q = select(Customer).where(Customer.status != "rejected").order_by(Customer.id)
     if u.role == "rep":
-        q = q.where(Customer.rep_id.in_(catalog.rep_scope_ids(db, u)))
+        q = q.where(Customer.rep_id.in_(catalog.rep_scope_ids(db, u)), Customer.id.not_in(scopes.special_ids(db, "customer")))
     return db.scalars(q).all()
 
 
@@ -262,6 +347,12 @@ def distribute(d: DistributionIn, db: Session = Depends(get_db), u: User = Depen
     prods = {p.id: p for p in db.scalars(select(Product).where(Product.id.in_(need)))}
     if len(prods) != len(need):
         raise HTTPException(422, "صنف غير موجود")
+    scopes.require(db, False, product=list(prods))
+    reg = catalog.region_of_rep(db, d.rep_id)
+    priced = catalog.region_prices(db, reg.id) if reg else {}
+    missing = [p.name for i, p in prods.items() if i not in priced or not p.visible_reps]
+    if missing:
+        raise HTTPException(422, "حدد سعر المنطقة وإظهار المندوب الأول للأصناف: " + "، ".join(missing))
     stock.lock_rep(db, d.rep_id)
     stock.require_available(db, stock.MAIN, need, {i: p.name for i, p in prods.items()})
     day = today_cairo()
@@ -277,6 +368,11 @@ def distribute(d: DistributionIn, db: Session = Depends(get_db), u: User = Depen
     ledger.post(db, acc.distribution_entry(cost), day=day, memo=f"توزيع على {rep.name}", source_type="distribution", source_id=dist.id, user=u)
     audit.log(db, u, "distribution.create", "distribution", dist.id, rep=rep.id, cost=cost)
     return {"id": dist.id, "cost_c": cost}
+
+
+@router.get("/product-names", tags=["catalog"])
+def product_names(db: Session = Depends(get_db), u: User = Depends(current_user)):
+    return {str(i): n for i, n in db.execute(select(Product.id, Product.name))}
 
 
 @router.get("/receipts", tags=["stock"])
@@ -333,6 +429,7 @@ def create_purchase(d: PurchaseIn, db: Session = Depends(get_db), u: User = Depe
     found = {p.id: p for p in db.scalars(select(Product).where(Product.id.in_({l.product_id for l in d.lines})))}
     if len(found) != len({l.product_id for l in d.lines}):
         raise HTTPException(422, "صنف غير موجود")
+    scopes.require(db, d.kind == "special", supplier=[sup.id], product=list(found))
     for p_ in found.values():
         if u.role == "buy" and not p_.visible_buy:
             raise HTTPException(422, f"الصنف «{p_.name}» مش متاح للمشتريات")

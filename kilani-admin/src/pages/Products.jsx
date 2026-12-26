@@ -4,6 +4,7 @@ import { api } from '../lib/api.js'
 import { egp, fmt, parseEgp } from '../lib/money.js'
 import { Btn, Card, Chip, Field, Select, Seg, Sheet } from '../ui.jsx'
 import { useApp } from '../store.jsx'
+import PriceBook from '../components/PriceBook.jsx'
 import Suppliers from './Suppliers.jsx'
 
 const UNIT = { piece: 'قطعة', bag: 'كيس', tray: 'طبق / وزن' }
@@ -77,13 +78,22 @@ function ProductsTab() {
           {sheet !== 'new' && <Check label="الصنف شغّال (لو وقفته يختفي من كل التطبيقات)" checked={f.active} onChange={set('active')} />}
           <Btn className="w-full mt-3" disabled={busy}>{busy ? '...' : 'حفظ'}</Btn>
           <p className="text-[11px] text-mute mt-2">تعديل الأسعار مبيأثرش على الفواتير القديمة. صنف جديد مش هيظهر للمندوب غير لما تضيفه لمنطقته.</p>
-        </form></Sheet>
+        </form>{sheet && sheet !== 'new' && <PriceBook key={sheet} pid={sheet} />}</Sheet>
     </div>)
 }
 
 // الأصناف + الموردين (الموردين وأسعار الشراء منهم بتتحكم فيها الإدارة العامة هنا)
+function Cats() {
+  const { say } = useApp(), c = useGet('/categories'), [open, setOpen] = useState(false)
+  const run = async (id, opts) => { try { await api('/categories/' + id, opts); say('تم، حدّث الصفحة'); c.reload() } catch (e) { say(e.message, 'bad') } }
+  return (<div className="px-3 pt-2"><button className="text-brand text-sm underline" onClick={() => setOpen(!open)}>تعديل أو حذف الأقسام</button>
+    {open && (c.data || []).map((x) => <div key={x.id} className="flex justify-between py-1"><span>{x.name}</span><span className="flex gap-3">
+      <button onClick={() => { const n = prompt('اسم القسم الجديد', x.name); if (n?.trim()) run(x.id, { method: 'PATCH', query: { name: n.trim() } }) }}>✎ تعديل</button>
+      <button className="text-bad" onClick={() => confirm(`تحذف قسم «${x.name}»؟`) && run(x.id, { method: 'DELETE' })}>🗑 حذف</button></span></div>)}</div>)
+}
+
 export default function Products() {
   const [tab, setTab] = React.useState('items')
-  return (<div><div className="px-3 pt-3"><Seg value={tab} onChange={setTab} options={[['items', '📦 الأصناف'], ['sup', '🏭 الموردين وأسعار الشراء']]} /></div>
+  return (<div><div className="px-3 pt-3"><Seg value={tab} onChange={setTab} options={[['items', '📦 الأصناف'], ['sup', '🏭 الموردين وأسعار الشراء']]} /></div><Cats />
     {tab === 'items' ? <ProductsTab /> : <Suppliers />}</div>)
 }

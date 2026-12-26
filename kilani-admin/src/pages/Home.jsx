@@ -89,6 +89,17 @@ function Unlock({ open, onClose, onDone }) {
     </Sheet>)
 }
 
+// رسم بياني بيتحرك يمين وشمال (بيقف لما تلمسه)
+function Strip({ cards }) {
+  const max = Math.max(1, ...cards.map((c) => Math.abs(c.value_c || 0)))
+  return (<div className="overflow-x-auto rounded-2xl border border-line bg-card p-3">
+    <style>{'@keyframes klslide{from{transform:translateX(0)}to{transform:translateX(60px)}}.klstrip{animation:klslide 5s ease-in-out infinite alternate}.klstrip:hover,.klstrip:active{animation-play-state:paused}'}</style>
+    <div className="klstrip flex items-end gap-4 w-max px-16">{cards.map((c) => <div key={c.key} className="text-center w-24">
+      <div className="text-[11px]">{egp(c.value_c)}</div>
+      <div className={`mx-auto w-8 rounded-t-lg ${c.value_c < 0 ? 'bg-bad' : 'bg-brand'}`} style={{ height: 4 + (Math.abs(c.value_c || 0) / max) * 90 }} />
+      <div className="text-[11px] text-mute">{c.title}</div></div>)}</div></div>)
+}
+
 export default function Home({ go }) {
   const { scope } = useApp()
   const [mode, setMode] = useState('month'), [day, setDay] = useState(todayStr()), [open, setOpen] = useState(null), [alt, setAlt] = useState(false), [ul, setUl] = useState(false)
@@ -122,6 +133,7 @@ export default function Home({ go }) {
             <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-mute">{c.sub.map((s) => <span key={s.label}>{s.label}: {s.kind === 'count' ? s.value : egp(s.value)}</span>)}</div>
           </Card>)
       })}</div>}
+      {D && <Strip cards={D.cards.filter((c) => !c.locked)} />}
       {D && <p className="text-xs text-mute">💡 المشتريات مش بتتخصم من الربح (بضاعة في المخزن مش مصروف). اضغط أي كارت تشوف اتحسب ازاي.</p>}
 
       <Alerts />

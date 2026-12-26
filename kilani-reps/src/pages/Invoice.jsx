@@ -164,6 +164,7 @@ export default function Invoice({ customer: cust, onBack, prefill }) {
 
       <div className="p-2">
         {!loaded && <p className="text-mute text-sm p-2">بدوّر على فاتورة النهارده...</p>}
+        {!products.length && <div className="text-center py-6"><p className="text-bad font-bold mb-3">مفيش أصناف وصلت لحسابك. خلي الإدارة تتأكد إن الأصناف ظاهرة للمناديب ولها سعر في منطقتك.</p><Btn onClick={load}>إعادة التحميل</Btn></div>}
         {hint && <button onClick={() => setQ(hint.name)} className="w-full mb-2 rounded-2xl border border-warn bg-warn/10 p-4 text-lg text-right">هل تقصد <b>«{hint.name}»</b>؟ <span className="text-brand underline">اضغط</span></button>}
         {q.trim() && !shown.length && !hint && <p className="text-center text-mute py-6">مفيش صنف بالاسم ده.</p>}
         <div className="grid grid-cols-2 gap-2">{shown.map((p) => {
